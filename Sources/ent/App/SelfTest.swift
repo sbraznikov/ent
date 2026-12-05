@@ -3,12 +3,12 @@ import AppKit
 
 /// Debug-only checks that drive the running app from inside: real key events, real menu
 /// shortcuts, real files. Started by `Scripts/selftest.sh`, which points the app at a
-/// throwaway data folder with NOTE_DATA_DIR. Never compiled into Release.
+/// throwaway data folder with ENT_DATA_DIR. Never compiled into Release.
 ///
-///     Note -NoteSelfTest <phase> -NoteSelfTestReport <path>
+///     ent -EntSelfTest <phase> -EntSelfTestReport <path>
 @MainActor
 final class SelfTest: NSObject {
-    private let controller: NoteController
+    private let controller: EntController
     private let phase: String
     private let reportURL: URL
     private var lines: [String] = []
@@ -16,24 +16,24 @@ final class SelfTest: NSObject {
 
     private static var current: SelfTest?
 
-    static func startIfRequested(controller: NoteController) {
+    static func startIfRequested(controller: EntController) {
         let defaults = UserDefaults.standard
-        guard let phase = defaults.string(forKey: "NoteSelfTest"),
-              let report = defaults.string(forKey: "NoteSelfTestReport") else { return }
+        guard let phase = defaults.string(forKey: "EntSelfTest"),
+              let report = defaults.string(forKey: "EntSelfTestReport") else { return }
         let test = SelfTest(controller: controller, phase: phase, reportURL: URL(fileURLWithPath: report))
         // Pauses spin the main run loop, so timers, sheets and undo grouping run as usual.
         current = test
         test.perform(#selector(SelfTest.run), with: nil, afterDelay: 0)
     }
 
-    private init(controller: NoteController, phase: String, reportURL: URL) {
+    private init(controller: EntController, phase: String, reportURL: URL) {
         self.controller = controller
         self.phase = phase
         self.reportURL = reportURL
         super.init()
     }
 
-    private var textView: NoteTextView { controller.textView! }
+    private var textView: EntTextView { controller.textView! }
     private var window: NSWindow { textView.window! }
     private var text: String { textView.string }
 
@@ -264,8 +264,8 @@ final class SelfTest: NSObject {
         if let panel {
             let name = panel.nameFieldStringValue
             check("file name is <8 hex>.md", name.wholeMatch(of: /[0-9a-f]{8}\.md/) != nil, name)
-            check("Markdown is the default type", panel.allowedContentTypes.first == NoteController.markdownType
-                  && NoteController.markdownType.preferredFilenameExtension == "md",
+            check("Markdown is the default type", panel.allowedContentTypes.first == EntController.markdownType
+                  && EntController.markdownType.preferredFilenameExtension == "md",
                   "\(panel.allowedContentTypes)")
             check("other extensions allowed", panel.allowsOtherFileTypes)
             panel.cancel(nil)
@@ -280,7 +280,7 @@ final class SelfTest: NSObject {
                 wait(0.6)
                 // The panel runs out of process and cannot be confirmed from here; the write
                 // it triggers is checked on its own.
-                let target = URL(fileURLWithPath: ProcessInfo.processInfo.environment["NOTE_DATA_DIR"]!)
+                let target = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ENT_DATA_DIR"]!)
                     .appending(path: "exported.md")
                 do {
                     try controller.export(to: target)
@@ -457,7 +457,7 @@ final class SelfTest: NSObject {
         has("Format > System", "1", .command)
         has("Format > Serif", "2", .command)
         has("Format > Mono", "3", .command)
-        has("Note > Quit Note", "q", .command)
+        has("ent > Quit ent", "q", .command)
         note("menus: " + items.keys.sorted().joined(separator: " | "))
     }
 

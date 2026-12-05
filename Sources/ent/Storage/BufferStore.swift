@@ -1,7 +1,7 @@
 import Foundation
 
 /// The three fonts the buffer can be shown in.
-nonisolated enum NoteFont: String, CaseIterable, Codable, Sendable {
+nonisolated enum EntFont: String, CaseIterable, Codable, Sendable {
     case system, serif, mono
 
     var title: String {
@@ -24,8 +24,8 @@ nonisolated enum TextOption: String, CaseIterable, Codable, Sendable {
     case smartInsertDelete
 }
 
-nonisolated struct NoteSettings: Codable, Equatable, Sendable {
-    var font: NoteFont = .system
+nonisolated struct EntSettings: Codable, Equatable, Sendable {
+    var font: EntFont = .system
     /// Cursor position in UTF-16 units.
     var cursor: Int?
     /// Vertical scroll offset of the text.
@@ -42,7 +42,7 @@ nonisolated struct NoteSettings: Codable, Equatable, Sendable {
     /// Reads whatever is valid and falls back to the default for the rest.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        font = (try? container.decodeIfPresent(NoteFont.self, forKey: .font)) ?? .system
+        font = (try? container.decodeIfPresent(EntFont.self, forKey: .font)) ?? .system
         cursor = try? container.decodeIfPresent(Int.self, forKey: .cursor)
         scroll = try? container.decodeIfPresent(Double.self, forKey: .scroll)
         let raw = (try? container.decodeIfPresent([String: Bool].self, forKey: .textOptions)) ?? [:]
@@ -68,12 +68,12 @@ nonisolated struct BufferStore: Sendable {
     static var defaultDirectory: URL {
         #if DEBUG
         // Lets the self-test run against its own folder instead of the real buffer.
-        if let override = ProcessInfo.processInfo.environment["NOTE_DATA_DIR"] {
+        if let override = ProcessInfo.processInfo.environment["ENT_DATA_DIR"] {
             return URL(fileURLWithPath: override, isDirectory: true)
         }
         #endif
         return FileManager.default.homeDirectoryForCurrentUser
-            .appending(path: "Library/Application Support/Note", directoryHint: .isDirectory)
+            .appending(path: "Library/Application Support/ent", directoryHint: .isDirectory)
     }
 
     init(directory: URL = BufferStore.defaultDirectory) {
@@ -119,7 +119,7 @@ nonisolated struct BufferStore: Sendable {
             try fileManager.moveItem(at: bufferURL, to: target)
             return target
         } catch {
-            NSLog("Note: could not move the unreadable buffer aside: \(error)")
+            NSLog("ent: could not move the unreadable buffer aside: \(error)")
             return nil
         }
     }
@@ -130,14 +130,14 @@ nonisolated struct BufferStore: Sendable {
     }
 
     /// Returns the saved settings, or the defaults when the file is missing or broken.
-    func loadSettings() -> NoteSettings {
+    func loadSettings() -> EntSettings {
         guard let data = try? Data(contentsOf: settingsURL),
-              let settings = try? JSONDecoder().decode(NoteSettings.self, from: data)
-        else { return NoteSettings() }
+              let settings = try? JSONDecoder().decode(EntSettings.self, from: data)
+        else { return EntSettings() }
         return settings
     }
 
-    func save(settings: NoteSettings) throws {
+    func save(settings: EntSettings) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

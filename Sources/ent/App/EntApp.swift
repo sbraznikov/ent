@@ -2,24 +2,24 @@ import AppKit
 import SwiftUI
 
 @main
-struct NoteApp: App {
+struct EntApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        Window("Note", id: "note") {
+        Window("ent", id: "ent") {
             EditorScreen(controller: appDelegate.controller)
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
         .defaultSize(width: 440, height: 640)
         .commands {
-            NoteCommands(controller: appDelegate.controller)
+            EntCommands(controller: appDelegate.controller)
         }
     }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    let controller = NoteController()
+    let controller = EntController()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
@@ -46,15 +46,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 /// The single window: the buffer and the "…" button over its top right corner.
 struct EditorScreen: View {
-    let controller: NoteController
+    let controller: EntController
 
     var body: some View {
         EditorView(controller: controller)
             .ignoresSafeArea()
             .overlay(alignment: .topTrailing) {
                 MenuButton(controller: controller)
-                    .padding(.top, NoteController.menuButtonInset.height)
-                    .padding(.trailing, NoteController.menuButtonInset.width)
+                    .padding(.top, EntController.menuButtonInset.height)
+                    .padding(.trailing, EntController.menuButtonInset.width)
                     .ignoresSafeArea()
             }
             .frame(minWidth: 280, minHeight: 240)
@@ -63,7 +63,7 @@ struct EditorScreen: View {
 
 /// The round glass "…" button. It opens the action menu and never takes focus from the text.
 struct MenuButton: View {
-    let controller: NoteController
+    let controller: EntController
 
     var body: some View {
         Button {
@@ -71,7 +71,7 @@ struct MenuButton: View {
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 15, weight: .semibold))
-                .frame(width: NoteController.menuButtonSize, height: NoteController.menuButtonSize)
+                .frame(width: EntController.menuButtonSize, height: EntController.menuButtonSize)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -83,7 +83,7 @@ struct MenuButton: View {
 }
 
 struct EditorView: NSViewRepresentable {
-    let controller: NoteController
+    let controller: EntController
 
     func makeNSView(context: Context) -> NSScrollView {
         controller.makeEditor()

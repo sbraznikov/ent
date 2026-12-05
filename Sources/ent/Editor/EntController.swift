@@ -3,14 +3,14 @@ import Combine
 import UniformTypeIdentifiers
 
 /// Owns the buffer: the text view, its persistence and every command the app has.
-final class NoteController: NSObject, ObservableObject, NSTextViewDelegate {
-    @Published private(set) var font: NoteFont
+final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
+    @Published private(set) var font: EntFont
     @Published private(set) var isEmpty = true
     @Published private(set) var canUndo = false
 
     private let store: BufferStore
-    private var settings: NoteSettings
-    private(set) weak var textView: NoteTextView?
+    private var settings: EntSettings
+    private(set) weak var textView: EntTextView?
     private weak var scrollView: NSScrollView?
     private let linkHighlighter = LinkHighlighter()
     private var brokenBufferCopy: URL?
@@ -44,7 +44,7 @@ final class NoteController: NSObject, ObservableObject, NSTextViewDelegate {
     // MARK: - Text view
 
     func makeEditor() -> NSScrollView {
-        let textView = NoteTextView(usingTextLayoutManager: true)
+        let textView = EntTextView(usingTextLayoutManager: true)
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsUndo = true
@@ -69,7 +69,7 @@ final class NoteController: NSObject, ObservableObject, NSTextViewDelegate {
             .underlineStyle: NSUnderlineStyle.single.rawValue,
             .cursor: NSCursor.pointingHand,
         ]
-        textView.setAccessibilityLabel("Note")
+        textView.setAccessibilityLabel("ent")
 
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
@@ -86,12 +86,12 @@ final class NoteController: NSObject, ObservableObject, NSTextViewDelegate {
         return scrollView
     }
 
-    private func attach(_ textView: NoteTextView, in scrollView: NSScrollView) {
+    private func attach(_ textView: EntTextView, in scrollView: NSScrollView) {
         self.textView = textView
         self.scrollView = scrollView
 
         for option in TextOption.allCases {
-            textView.set(option, settings.textOptions[option] ?? NoteTextView.defaultValue(of: option))
+            textView.set(option, settings.textOptions[option] ?? EntTextView.defaultValue(of: option))
         }
         textView.onOptionChange = { [weak self] option, value in
             self?.recordOption(option, value)
@@ -141,7 +141,7 @@ final class NoteController: NSObject, ObservableObject, NSTextViewDelegate {
         textView.font = nsFont
     }
 
-    static func nsFont(for choice: NoteFont) -> NSFont {
+    static func nsFont(for choice: EntFont) -> NSFont {
         let system = NSFont.systemFont(ofSize: fontSize)
         switch choice {
         case .system:
@@ -254,12 +254,12 @@ final class NoteController: NSObject, ObservableObject, NSTextViewDelegate {
             bufferDirty = false
             saveErrorShown = false
         } catch {
-            NSLog("Note: could not save the buffer: \(error)")
+            NSLog("ent: could not save the buffer: \(error)")
             guard !saveErrorShown else { return }
             saveErrorShown = true
             showAlert(
-                message: "Note could not save the buffer",
-                info: "\(error.localizedDescription)\n\nYour text is still here. Note will try again on the next change.")
+                message: "ent could not save the buffer",
+                info: "\(error.localizedDescription)\n\nYour text is still here. ent will try again on the next change.")
         }
     }
 
@@ -269,7 +269,7 @@ final class NoteController: NSObject, ObservableObject, NSTextViewDelegate {
             try store.save(settings: settings)
             settingsDirty = false
         } catch {
-            NSLog("Note: could not save the settings: \(error)")
+            NSLog("ent: could not save the settings: \(error)")
         }
     }
 
@@ -278,7 +278,7 @@ final class NoteController: NSObject, ObservableObject, NSTextViewDelegate {
         brokenBufferCopy = nil
         showAlert(
             message: "The saved buffer could not be read",
-            info: "Note started with an empty buffer. The old file was kept as:\n\(copy.path(percentEncoded: false))")
+            info: "ent started with an empty buffer. The old file was kept as:\n\(copy.path(percentEncoded: false))")
     }
 
     private func showAlert(message: String, info: String) {
@@ -295,7 +295,7 @@ final class NoteController: NSObject, ObservableObject, NSTextViewDelegate {
 
     // MARK: - Commands
 
-    func setFont(_ choice: NoteFont) {
+    func setFont(_ choice: EntFont) {
         defer { focus() }
         guard choice != font else { return }
         font = choice
@@ -436,7 +436,7 @@ final class NoteController: NSObject, ObservableObject, NSTextViewDelegate {
         fontItem.image = NSImage(systemSymbolName: "textformat", accessibilityDescription: nil)
         let fontMenu = NSMenu()
         fontMenu.autoenablesItems = false
-        for (index, choice) in NoteFont.allCases.enumerated() {
+        for (index, choice) in EntFont.allCases.enumerated() {
             let item = ActionMenuItem.make(choice.title, symbol: nil, key: "\(index + 1)", modifiers: .command,
                                       enabled: true) { [weak self] in self?.setFont(choice) }
             item.state = choice == font ? .on : .off

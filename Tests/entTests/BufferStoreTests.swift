@@ -7,7 +7,7 @@ import Testing
 
     init() throws {
         directory = FileManager.default.temporaryDirectory
-            .appending(path: "NoteTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+            .appending(path: "entTests-\(UUID().uuidString)", directoryHint: .isDirectory)
         store = BufferStore(directory: directory)
     }
 
@@ -54,13 +54,13 @@ import Testing
     }
 
     @Test func missingSettingsGiveDefaults() {
-        #expect(store.loadSettings() == NoteSettings())
+        #expect(store.loadSettings() == EntSettings())
     }
 
     @Test func brokenSettingsGiveDefaults() throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try Data("{ not json".utf8).write(to: store.settingsURL)
-        #expect(store.loadSettings() == NoteSettings())
+        #expect(store.loadSettings() == EntSettings())
     }
 
     @Test func partlyValidSettingsKeepTheValidParts() throws {
@@ -75,7 +75,7 @@ import Testing
     }
 
     @Test func settingsRoundTrip() throws {
-        var settings = NoteSettings()
+        var settings = EntSettings()
         settings.font = .mono
         settings.cursor = 128
         settings.scroll = 412.5

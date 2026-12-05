@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds Note.app.
-#   ./build.sh            generate the project and build Release into build/Note.app
+# Builds ent.app.
+#   ./build.sh            generate the project and build Release into build/ent.app
 #   ./build.sh test       run the unit tests
 #   ./build.sh install    build, copy to /Applications and open it
 #   ./build.sh icon       redraw the app icon into the asset catalog
@@ -20,7 +20,7 @@ fi
 DERIVED="build/DerivedData"
 
 draw_icon() {
-    local set="Sources/Note/Assets.xcassets/AppIcon.appiconset"
+    local set="Sources/ent/Assets.xcassets/AppIcon.appiconset"
     local master
     master="$(mktemp -d)/icon-1024.png"
     swift Scripts/make_icon.swift "$master"
@@ -39,7 +39,7 @@ case "${1:-build}" in
         ;;
     test)
         xcodegen generate --quiet
-        xcodebuild test -project Note.xcodeproj -scheme Note -destination 'platform=macOS,arch=arm64' \
+        xcodebuild test -project ent.xcodeproj -scheme ent -destination 'platform=macOS,arch=arm64' \
             -derivedDataPath "$DERIVED" -quiet
         echo "tests passed"
         exit 0
@@ -52,16 +52,16 @@ case "${1:-build}" in
 esac
 
 xcodegen generate --quiet
-xcodebuild build -project Note.xcodeproj -scheme Note -configuration Release \
+xcodebuild build -project ent.xcodeproj -scheme ent -configuration Release \
     -destination 'platform=macOS,arch=arm64' -derivedDataPath "$DERIVED" -quiet
-rm -rf build/Note.app
-cp -R "$DERIVED/Build/Products/Release/Note.app" build/Note.app
-echo "built build/Note.app"
+rm -rf build/ent.app
+cp -R "$DERIVED/Build/Products/Release/ent.app" build/ent.app
+echo "built build/ent.app"
 
 if [[ "${1:-build}" == "install" ]]; then
-    osascript -e 'tell application id "local.note.mac" to quit' >/dev/null 2>&1 || true
-    rm -rf /Applications/Note.app
-    cp -R build/Note.app /Applications/Note.app
-    open /Applications/Note.app
-    echo "installed /Applications/Note.app"
+    osascript -e 'tell application id "local.ent.mac" to quit' >/dev/null 2>&1 || true
+    rm -rf /Applications/ent.app
+    cp -R build/ent.app /Applications/ent.app
+    open /Applications/ent.app
+    echo "installed /Applications/ent.app"
 fi

@@ -2,7 +2,7 @@ import AppKit
 
 /// A plain `NSTextView` that reports when the owner flips a spelling or substitution switch
 /// in the Edit menu, so the choice can be kept between launches.
-final class NoteTextView: NSTextView {
+final class EntTextView: NSTextView {
     var onOptionChange: ((TextOption, Bool) -> Void)?
     var onMoveToWindow: (() -> Void)?
     var onClear: (() -> Void)?

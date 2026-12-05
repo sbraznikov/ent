@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs the Debug build against a throwaway data folder and drives it from inside
-# (see Sources/Note/App/SelfTest.swift). The real buffer is never touched.
+# (see Sources/ent/App/SelfTest.swift). The real buffer is never touched.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -9,9 +9,9 @@ if [[ -z "${DEVELOPER_DIR:-}" && "$(xcode-select -p)" != *Xcode*.app* && -d /App
 fi
 
 xcodegen generate --quiet
-xcodebuild build -project Note.xcodeproj -scheme Note -configuration Debug \
+xcodebuild build -project ent.xcodeproj -scheme ent -configuration Debug \
     -destination 'platform=macOS,arch=arm64' -derivedDataPath build/DerivedData -quiet || exit 1
-APP="build/DerivedData/Build/Products/Debug/Note.app"
+APP="build/DerivedData/Build/Products/Debug/ent.app"
 
 WORK="$(mktemp -d)"
 DATA="$WORK/data"
@@ -22,9 +22,9 @@ run_phase() {  # phase, wait-for-exit
     local phase="$1" report="$WORK/$1.txt"
     rm -f "$report"
     if [[ "$2" == wait ]]; then
-        open -n -W --env NOTE_DATA_DIR="$DATA" "$APP" --args -NoteSelfTest "$phase" -NoteSelfTestReport "$report"
+        open -n -W --env ENT_DATA_DIR="$DATA" "$APP" --args -EntSelfTest "$phase" -EntSelfTestReport "$report"
     else
-        open -n --env NOTE_DATA_DIR="$DATA" "$APP" --args -NoteSelfTest "$phase" -NoteSelfTestReport "$report"
+        open -n --env ENT_DATA_DIR="$DATA" "$APP" --args -EntSelfTest "$phase" -EntSelfTestReport "$report"
     fi
 }
 
@@ -65,7 +65,7 @@ rm -rf "$DATA" && mv "$WORK/data-main" "$DATA"
 run_phase type nowait
 for _ in $(seq 1 40); do [[ -f "$WORK/type.txt" ]] && break; sleep 0.25; done
 sleep 1
-pkill -9 -f "$APP/Contents/MacOS/Note"
+pkill -9 -f "$APP/Contents/MacOS/ent"
 sleep 0.5
 echo "== kill -9"
 grep -q "typed before kill" "$DATA/buffer.md"; expect "text typed 1 s before kill -9 is on disk" $?

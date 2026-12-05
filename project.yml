@@ -1,4 +1,4 @@
-name: Note
+name: ent
 options:
   deploymentTarget:
     macOS: "26.0"
@@ -15,45 +15,45 @@ settings:
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     DEAD_CODE_STRIPPING: YES
 targets:
-  Note:
+  ent:
     type: application
     platform: macOS
     sources:
-      - Sources/Note
+      - Sources/ent
     settings:
       base:
-        PRODUCT_NAME: Note
-        PRODUCT_BUNDLE_IDENTIFIER: local.note.mac
+        PRODUCT_NAME: ent
+        PRODUCT_BUNDLE_IDENTIFIER: local.ent.mac
         MARKETING_VERSION: "1.0"
         CURRENT_PROJECT_VERSION: "1"
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: Note
+        INFOPLIST_KEY_CFBundleDisplayName: ent
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
         ENABLE_APP_SANDBOX: NO
-  NoteTests:
+  entTests:
     type: bundle.unit-test
     platform: macOS
     # Logic tests without a host app, so running them never touches the real buffer.
     sources:
-      - Tests/NoteTests
-      - path: Sources/Note/Storage
+      - Tests/entTests
+      - path: Sources/ent/Storage
         group: Tests/Shared
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: local.note.mac.tests
+        PRODUCT_BUNDLE_IDENTIFIER: local.ent.mac.tests
         GENERATE_INFOPLIST_FILE: YES
 schemes:
-  Note:
+  ent:
     build:
       targets:
-        Note: all
+        ent: all
     run:
       config: Debug
     test:
       config: Debug
       targets:
-        - NoteTests
+        - entTests
     archive:
       config: Release

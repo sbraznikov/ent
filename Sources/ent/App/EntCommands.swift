@@ -2,8 +2,8 @@ import SwiftUI
 
 /// The menu bar. Everything the app does is here, each with a keyboard shortcut.
 /// Undo, Redo, Cut, Copy, Paste, Select All, Close and Quit come from the system as they are.
-struct NoteCommands: Commands {
-    @ObservedObject var controller: NoteController
+struct EntCommands: Commands {
+    @ObservedObject var controller: EntController
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {}
@@ -33,7 +33,7 @@ struct NoteCommands: Commands {
         TextEditingCommands()
 
         CommandMenu("Format") {
-            ForEach(Array(NoteFont.allCases.enumerated()), id: \.element) { index, choice in
+            ForEach(Array(EntFont.allCases.enumerated()), id: \.element) { index, choice in
                 Toggle(choice.title, isOn: Binding(
                     get: { controller.font == choice },
                     set: { _ in controller.setFont(choice) }))
