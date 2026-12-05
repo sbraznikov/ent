@@ -1,0 +1,93 @@
+import AppKit
+import SwiftUI
+
+@main
+struct NoteApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+
+    var body: some Scene {
+        Window("Note", id: "note") {
+            EditorScreen(controller: appDelegate.controller)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 440, height: 640)
+        .commands {
+            NoteCommands(controller: appDelegate.controller)
+        }
+    }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let controller = NoteController()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        SelfTest.startIfRequested(controller: controller)
+        #endif
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        controller.focus()
+    }
+
+    func applicationWillResignActive(_ notification: Notification) {
+        controller.flush()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        controller.flush()
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+}
+
+/// The single window: the buffer and the "…" button over its top right corner.
+struct EditorScreen: View {
+    let controller: NoteController
+
+    var body: some View {
+        EditorView(controller: controller)
+            .ignoresSafeArea()
+            .overlay(alignment: .topTrailing) {
+                MenuButton(controller: controller)
+                    .padding(.top, NoteController.menuButtonInset.height)
+                    .padding(.trailing, NoteController.menuButtonInset.width)
+                    .ignoresSafeArea()
+            }
+            .frame(minWidth: 280, minHeight: 240)
+    }
+}
+
+/// The round glass "…" button. It opens the action menu and never takes focus from the text.
+struct MenuButton: View {
+    let controller: NoteController
+
+    var body: some View {
+        Button {
+            controller.showActionMenu()
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: NoteController.menuButtonSize, height: NoteController.menuButtonSize)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .glassEffect(.regular.interactive(), in: .circle)
+        .help("Share, Save, Font, Undo, Clear")
+        .accessibilityLabel("Actions")
+    }
+}
+
+struct EditorView: NSViewRepresentable {
+    let controller: NoteController
+
+    func makeNSView(context: Context) -> NSScrollView {
+        controller.makeEditor()
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {}
+}

@@ -1,0 +1,8 @@
+build/
+DerivedData/
+*.xcodeproj
+.DS_Store
+xcuserdata/
+
+# Screenshots and icon of the original iPhone app, kept locally for reference only.
+reference/

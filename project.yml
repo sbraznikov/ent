@@ -1,0 +1,59 @@
+name: Note
+options:
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    # Sign to Run Locally: no developer account needed.
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+targets:
+  Note:
+    type: application
+    platform: macOS
+    sources:
+      - Sources/Note
+    settings:
+      base:
+        PRODUCT_NAME: Note
+        PRODUCT_BUNDLE_IDENTIFIER: local.note.mac
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Note
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+        ENABLE_APP_SANDBOX: NO
+  NoteTests:
+    type: bundle.unit-test
+    platform: macOS
+    # Logic tests without a host app, so running them never touches the real buffer.
+    sources:
+      - Tests/NoteTests
+      - path: Sources/Note/Storage
+        group: Tests/Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: local.note.mac.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Note:
+    build:
+      targets:
+        Note: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - NoteTests
+    archive:
+      config: Release

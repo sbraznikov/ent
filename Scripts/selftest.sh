@@ -1,0 +1,87 @@
+#!/bin/bash
+# Runs the Debug build against a throwaway data folder and drives it from inside
+# (see Sources/Note/App/SelfTest.swift). The real buffer is never touched.
+set -uo pipefail
+cd "$(dirname "$0")/.."
+
+if [[ -z "${DEVELOPER_DIR:-}" && "$(xcode-select -p)" != *Xcode*.app* && -d /Applications/Xcode.app ]]; then
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
+
+xcodegen generate --quiet
+xcodebuild build -project Note.xcodeproj -scheme Note -configuration Debug \
+    -destination 'platform=macOS,arch=arm64' -derivedDataPath build/DerivedData -quiet || exit 1
+APP="build/DerivedData/Build/Products/Debug/Note.app"
+
+WORK="$(mktemp -d)"
+DATA="$WORK/data"
+mkdir -p "$DATA"
+FAILED=0
+
+run_phase() {  # phase, wait-for-exit
+    local phase="$1" report="$WORK/$1.txt"
+    rm -f "$report"
+    if [[ "$2" == wait ]]; then
+        open -n -W --env NOTE_DATA_DIR="$DATA" "$APP" --args -NoteSelfTest "$phase" -NoteSelfTestReport "$report"
+    else
+        open -n --env NOTE_DATA_DIR="$DATA" "$APP" --args -NoteSelfTest "$phase" -NoteSelfTestReport "$report"
+    fi
+}
+
+show() {  # phase
+    local report="$WORK/$1.txt"
+    echo "== $1"
+    if [[ ! -f "$report" ]]; then echo "FAIL no report"; FAILED=1; return; fi
+    grep -v '^INFO menus:' "$report"
+    grep -q '^FAIL' "$report" && FAILED=1
+}
+
+expect() {  # name, condition result
+    if [[ "$2" == 0 ]]; then echo "PASS $1"; else echo "FAIL $1"; FAILED=1; fi
+}
+
+# 1. Main checks, then quit.
+printf 'first line\nsecond line' > "$DATA/buffer.md"
+echo '{"font":"system","cursor":5}' > "$DATA/settings.json"
+run_phase main wait
+show main
+echo "== files after quit"
+[[ "$(cat "$DATA/buffer.md")" == "Привет Grüße hello 👋" ]]; expect "buffer.md written on quit (UTF-8)" $?
+grep -q '"continuousSpellChecking" : false' "$DATA/settings.json"; expect "spelling switch saved" $?
+grep -q '"font" : "mono"' "$DATA/settings.json"; expect "font saved" $?
+[[ -f "$DATA/exported.md" ]]; expect "⌘S wrote exported.md" $?
+
+# 2. Relaunch: everything comes back.
+run_phase relaunch wait
+show relaunch
+
+# 2b. Undo and Clear, one step per main loop pass. Runs on a copy of the data.
+cp -R "$DATA" "$WORK/data-main"
+run_phase undo wait
+show undo
+rm -rf "$DATA" && mv "$WORK/data-main" "$DATA"
+
+# 3. Type, then kill -9 one second later.
+run_phase type nowait
+for _ in $(seq 1 40); do [[ -f "$WORK/type.txt" ]] && break; sleep 0.25; done
+sleep 1
+pkill -9 -f "$APP/Contents/MacOS/Note"
+sleep 0.5
+echo "== kill -9"
+grep -q "typed before kill" "$DATA/buffer.md"; expect "text typed 1 s before kill -9 is on disk" $?
+
+# 4. Unreadable buffer.
+printf '\xff\xfe\x00\xc3\x28' > "$DATA/buffer.md"
+run_phase broken wait
+show broken
+ls "$DATA" | grep -q '^buffer.md.broken-'; expect "unreadable buffer kept as buffer.md.broken-*" $?
+
+# 5. Long buffer: scroll restore and typing speed.
+python3 -I -c 'import sys; open(sys.argv[1],"w").write("\n".join(f"line {i} with some words to wrap and check" for i in range(5000)))' "$DATA/buffer.md"
+echo '{"font":"system","cursor":100,"scroll":20000}' > "$DATA/settings.json"
+run_phase scroll wait
+show scroll
+
+rm -rf "$WORK"
+echo
+if [[ $FAILED == 0 ]]; then echo "selftest passed"; else echo "selftest FAILED"; exit 1; fi

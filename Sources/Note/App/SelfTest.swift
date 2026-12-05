@@ -1,0 +1,518 @@
+#if DEBUG
+import AppKit
+
+/// Debug-only checks that drive the running app from inside: real key events, real menu
+/// shortcuts, real files. Started by `Scripts/selftest.sh`, which points the app at a
+/// throwaway data folder with NOTE_DATA_DIR. Never compiled into Release.
+///
+///     Note -NoteSelfTest <phase> -NoteSelfTestReport <path>
+@MainActor
+final class SelfTest: NSObject {
+    private let controller: NoteController
+    private let phase: String
+    private let reportURL: URL
+    private var lines: [String] = []
+    private var failures = 0
+
+    private static var current: SelfTest?
+
+    static func startIfRequested(controller: NoteController) {
+        let defaults = UserDefaults.standard
+        guard let phase = defaults.string(forKey: "NoteSelfTest"),
+              let report = defaults.string(forKey: "NoteSelfTestReport") else { return }
+        let test = SelfTest(controller: controller, phase: phase, reportURL: URL(fileURLWithPath: report))
+        // Pauses spin the main run loop, so timers, sheets and undo grouping run as usual.
+        current = test
+        test.perform(#selector(SelfTest.run), with: nil, afterDelay: 0)
+    }
+
+    private init(controller: NoteController, phase: String, reportURL: URL) {
+        self.controller = controller
+        self.phase = phase
+        self.reportURL = reportURL
+        super.init()
+    }
+
+    private var textView: NoteTextView { controller.textView! }
+    private var window: NSWindow { textView.window! }
+    private var text: String { textView.string }
+
+    private func check(_ name: String, _ ok: Bool, _ detail: @autoclosure () -> String = "") {
+        if !ok { failures += 1 }
+        let extra = detail()
+        lines.append("\(ok ? "PASS" : "FAIL") \(name)\(extra.isEmpty ? "" : " — \(extra)")")
+        // Written as it goes, so a phase that ends early still leaves its trail.
+        try? lines.joined(separator: "\n").appending("\n").write(to: reportURL, atomically: true, encoding: .utf8)
+    }
+
+    private func note(_ line: String) {
+        lines.append("INFO \(line)")
+    }
+
+    /// Lets the app run for a while: events, timers, sheets, spelling.
+    private func wait(_ seconds: Double) {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            RunLoop.main.run(mode: .default, before: deadline)
+        }
+    }
+
+    private func postTick() {
+        if let tick = NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+                                         timestamp: 0, windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0) {
+            NSApp.postEvent(tick, atStart: false)
+        }
+    }
+
+    private func writeReport() {
+        lines.append("DONE phase=\(phase) failures=\(failures)")
+        try? lines.joined(separator: "\n").appending("\n").write(to: reportURL, atomically: true, encoding: .utf8)
+    }
+
+    // MARK: Driving the app
+
+    private func event(_ characters: String, ignoring: String? = nil, code: UInt16,
+                       modifiers: NSEvent.ModifierFlags = [], type: NSEvent.EventType = .keyDown) -> NSEvent {
+        NSEvent.keyEvent(
+            with: type, location: .zero, modifierFlags: modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, characters: characters, charactersIgnoringModifiers: ignoring ?? characters,
+            isARepeat: false, keyCode: code)!
+    }
+
+    /// Sends a key press the way NSApplication does: key equivalents to the window and then
+    /// the menu bar, everything else to the first responder.
+    private func press(_ characters: String, ignoring: String? = nil, code: UInt16,
+                       modifiers: NSEvent.ModifierFlags = []) {
+        // Let the run loop turn between key presses, as it does with a real keyboard: the undo
+        // manager closes its group for each pass by itself.
+        wait(0.03)
+        let down = event(characters, ignoring: ignoring, code: code, modifiers: modifiers)
+        if modifiers.contains(.command) {
+            // The system Edit items are enabled only for the active app, and a test launched
+            // from a background shell may not become active. Their presence and shortcuts are
+            // checked in checkMenus(); here their actions go to the responder chain directly.
+            if let action = Self.systemEditActions[Shortcut(key: characters.lowercased(), shift: modifiers.contains(.shift))] {
+                _ = window.firstResponder?.tryToPerform(action, with: nil)
+                return
+            }
+            if window.performKeyEquivalent(with: down) || NSApp.mainMenu?.performKeyEquivalent(with: down) == true {
+                return
+            }
+        }
+        window.sendEvent(down)
+        window.sendEvent(event(characters, ignoring: ignoring, code: code, modifiers: modifiers, type: .keyUp))
+    }
+
+    /// Key presses without pauses, to measure typing speed.
+    private func typeFast(_ string: String) {
+        for character in string {
+            window.sendEvent(event(String(character), code: 0))
+            }
+    }
+
+    private struct Shortcut: Hashable {
+        let key: String
+        let shift: Bool
+    }
+
+    private static let systemEditActions: [Shortcut: Selector] = [
+        Shortcut(key: "z", shift: false): Selector(("undo:")),
+        Shortcut(key: "z", shift: true): Selector(("redo:")),
+        Shortcut(key: "a", shift: false): #selector(NSText.selectAll(_:)),
+        Shortcut(key: "v", shift: false): #selector(NSText.paste(_:)),
+        Shortcut(key: "c", shift: false): #selector(NSText.copy(_:)),
+        Shortcut(key: "x", shift: false): #selector(NSText.cut(_:)),
+    ]
+
+    private func type(_ string: String) {
+        for character in string {
+            let s = String(character)
+            press(s, code: s == "\n" ? 36 : 0)
+        }
+    }
+
+    // MARK: Phases
+
+    @objc func run() {
+        wait(1.0)
+        // Launched from a background shell, macOS does not hand over focus by itself.
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        wait(0.8)
+        note("active: \(NSApp.isActive), key window is ours: \(NSApp.keyWindow === window)")
+        if phase == "undo" {
+            startUndoPhase()
+            return
+        }
+        switch phase {
+        case "main": mainPhase()
+        case "relaunch": relaunchPhase()
+        case "type": typePhase()
+        case "broken": brokenPhase()
+        case "scroll": scrollPhase()
+        default: check("known phase", false, phase)
+        }
+        writeReport()
+        if phase != "type" {
+            NSApp.terminate(nil)
+        }
+    }
+
+    /// Expects buffer.md = "first line\nsecond line" and settings cursor = 5.
+    private func mainPhase() {
+        note("window is key: \(window.isKeyWindow) (not key when launched from a background shell)")
+        check("text has focus at launch", window.firstResponder === textView)
+        check("buffer restored", text == "first line\nsecond line", text.debugDescription)
+        check("cursor restored", textView.selectedRange() == NSRange(location: 5, length: 0),
+              "\(textView.selectedRange())")
+        check("title bar hidden", window.titlebarAppearsTransparent || window.styleMask.contains(.fullSizeContentView))
+
+        checkMenus()
+        for path in ["Edit > Undo", "Edit > Paste", "Edit > Clear", "File > Save…"] {
+            let item = menuItems()[path]
+            item?.menu?.update()
+            note("\(path) enabled: \(item?.isEnabled ?? false)")
+        }
+        checkActionMenu()
+        checkSpelling()
+
+        // Emacs-style keys from the system text bindings.
+        textView.setSelectedRange(NSRange(location: 3, length: 0))
+        press("\u{05}", ignoring: "e", code: 14, modifiers: .control)  // ⌃E
+        check("⌃E goes to end of line", textView.selectedRange().location == 10, "\(textView.selectedRange())")
+        press("\u{01}", ignoring: "a", code: 0, modifiers: .control)  // ⌃A
+        check("⌃A goes to start of line", textView.selectedRange().location == 0, "\(textView.selectedRange())")
+        press("\u{0E}", ignoring: "n", code: 45, modifiers: .control)  // ⌃N
+        check("⌃N goes to next line", textView.selectedRange().location == 11, "\(textView.selectedRange())")
+        press("\u{0B}", ignoring: "k", code: 40, modifiers: .control)  // ⌃K
+        check("⌃K kills to end of line", text == "first line\n", text.debugDescription)
+        press("\u{19}", ignoring: "y", code: 16, modifiers: .control)  // ⌃Y
+        check("⌃Y yanks it back", text == "first line\nsecond line", text.debugDescription)
+
+        // Typing goes through the real key path.
+        textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        type("\nvisit https://example.com today")
+        check("typing works", text.hasSuffix("visit https://example.com today"), text.debugDescription)
+        wait(0.2)
+        let linkRange = (text as NSString).range(of: "https://example.com")
+        let link = textView.textStorage?.attribute(.link, at: linkRange.location + 3, effectiveRange: nil)
+        check("web address becomes a link", (link as? URL)?.absoluteString == "https://example.com", "\(String(describing: link))")
+        type(" mail me@example.org")
+        let mailRange = (text as NSString).range(of: "me@example.org")
+        let mail = textView.textStorage?.attribute(.link, at: mailRange.location + 2, effectiveRange: nil)
+        check("mail address becomes a link", (mail as? URL)?.scheme == "mailto", "\(String(describing: mail))")
+        let plainIndex = (text as NSString).range(of: "visit").location
+        check("plain words are not links",
+              textView.textStorage?.attribute(.link, at: plainIndex, effectiveRange: nil) == nil)
+
+        // ⌘⌫ keeps its system meaning. The last line is short, so it does not wrap.
+        type("\nshort")
+        // Moving the cursor with the arrow keys ends a typing run; do the same here.
+        textView.breakUndoCoalescing()
+        let before = text
+        press("\u{7F}", code: 51, modifiers: .command)
+        check("⌘⌫ deletes to start of line, not the buffer",
+              text == String(before.dropLast(5)), text.debugDescription)
+
+        // Fonts.
+        press("2", code: 19, modifiers: .command)
+        check("⌘2 → Serif", controller.font == .serif && textView.font?.fontDescriptor.symbolicTraits.contains(.monoSpace) == false
+              && textView.font?.fontName.contains("NewYork") == true, "\(String(describing: textView.font))")
+        press("3", code: 20, modifiers: .command)
+        check("⌘3 → Mono", controller.font == .mono && textView.font?.isFixedPitch == true, "\(String(describing: textView.font))")
+        let fontAtStart = textView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        check("font applies to the whole buffer", fontAtStart?.isFixedPitch == true)
+        press("1", code: 18, modifiers: .command)
+        check("⌘1 → System", controller.font == .system)
+        press("3", code: 20, modifiers: .command)
+
+        // Paste drops formatting.
+        let pasteboard = NSPasteboard.general
+        let saved = pasteboard.string(forType: .string)
+        let rich = NSAttributedString(string: "BOLD", attributes: [
+            .font: NSFont.boldSystemFont(ofSize: 40), .foregroundColor: NSColor.systemPink,
+        ])
+        pasteboard.clearContents()
+        pasteboard.writeObjects([rich])
+        textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        press("v", code: 9, modifiers: .command)
+        let boldRange = (text as NSString).range(of: "BOLD")
+        let pastedFont = boldRange.location == NSNotFound ? nil
+            : textView.textStorage?.attribute(.font, at: boldRange.location, effectiveRange: nil) as? NSFont
+        let pastedColor = boldRange.location == NSNotFound ? nil
+            : textView.textStorage?.attribute(.foregroundColor, at: boldRange.location, effectiveRange: nil) as? NSColor
+        check("⌘V pastes", boldRange.location != NSNotFound, text.debugDescription)
+        check("paste is plain text", pastedFont?.pointSize == 16 && pastedFont?.isFixedPitch == true
+              && pastedColor != .systemPink, "\(String(describing: pastedFont)) \(String(describing: pastedColor))")
+        pasteboard.clearContents()
+        if let saved { pasteboard.setString(saved, forType: .string) }
+
+        // Clear. Undo after Clear is checked in the "undo" phase, where every step returns to
+        // the main loop as real key presses do (the undo manager groups per loop pass).
+        let full = text
+        press("\u{7F}", code: 51, modifiers: [.command, .shift])
+        check("⇧⌘⌫ clears without asking", text.isEmpty && window.attachedSheet == nil, text.debugDescription)
+        check("Clear leaves focus in the text", window.firstResponder === textView)
+        textView.string = full
+
+        // ⌘S opens the save panel with a hash name.
+        press("s", code: 1, modifiers: .command)
+        wait(1.0)
+        let panel = window.attachedSheet as? NSSavePanel
+        check("⌘S opens the system save panel", panel != nil, "\(String(describing: window.attachedSheet))")
+        if let panel {
+            let name = panel.nameFieldStringValue
+            check("file name is <8 hex>.md", name.wholeMatch(of: /[0-9a-f]{8}\.md/) != nil, name)
+            check("Markdown is the default type", panel.allowedContentTypes.first == NoteController.markdownType
+                  && NoteController.markdownType.preferredFilenameExtension == "md",
+                  "\(panel.allowedContentTypes)")
+            check("other extensions allowed", panel.allowsOtherFileTypes)
+            panel.cancel(nil)
+            wait(0.6)
+            check("Esc/Cancel closes the panel", window.attachedSheet == nil)
+            check("focus back in text after the panel", window.firstResponder === textView)
+            press("s", code: 1, modifiers: .command)
+            wait(1.0)
+            if let second = window.attachedSheet as? NSSavePanel {
+                check("each ⌘S gets a new hash", second.nameFieldStringValue != name, second.nameFieldStringValue)
+                second.cancel(nil)
+                wait(0.6)
+                // The panel runs out of process and cannot be confirmed from here; the write
+                // it triggers is checked on its own.
+                let target = URL(fileURLWithPath: ProcessInfo.processInfo.environment["NOTE_DATA_DIR"]!)
+                    .appending(path: "exported.md")
+                do {
+                    try controller.export(to: target)
+                    let written = try Data(contentsOf: target)
+                    check("saved file equals the buffer byte for byte", written == Data(text.utf8))
+                } catch {
+                    check("saved file equals the buffer byte for byte", false, "\(error)")
+                }
+                check("buffer kept after saving", text == full)
+            } else {
+                check("second ⌘S opens the panel", false)
+            }
+        }
+
+        // Turn spell checking off through the Edit menu action; it must persist.
+        textView.toggleContinuousSpellChecking(nil)
+        check("spelling switch flips", !textView.isContinuousSpellCheckingEnabled)
+
+        // Leave a known state for the relaunch phase.
+        press("a", code: 0, modifiers: .command)
+        type("Привет Grüße hello 👋")
+        textView.setSelectedRange(NSRange(location: 7, length: 0))
+        wait(0.6)
+    }
+
+    // MARK: Undo, one step per main loop pass
+
+    private var steps: [() -> Void] = []
+
+    private func startUndoPhase() {
+        var full = ""
+        steps = [
+            { [self] in
+                textView.string = "alpha beta"
+                textView.setSelectedRange(NSRange(location: 10, length: 0))
+                type(" gamma")
+                full = text
+            },
+            { [self] in
+                textView.breakUndoCoalescing()  // as the arrow keys do
+                press("\u{7F}", code: 51, modifiers: .command)
+                check("⌘⌫ deletes the line", text.isEmpty, text.debugDescription)
+            },
+            { [self] in
+                press("z", code: 6, modifiers: .command)
+                check("⌘Z undoes ⌘⌫ only", text == full, text.debugDescription)
+            },
+            { [self] in
+                press("\u{7F}", code: 51, modifiers: [.command, .shift])
+                check("⇧⌘⌫ clears", text.isEmpty, text.debugDescription)
+                check("Clear is one undo step named Clear", textView.undoManager?.undoActionName == "Clear",
+                      textView.undoManager?.undoActionName ?? "nil")
+            },
+            { [self] in
+                press("z", code: 6, modifiers: .command)
+                check("⌘Z brings the whole text back", text == full, text.debugDescription)
+            },
+            { [self] in
+                press("z", code: 6, modifiers: [.command, .shift])
+                check("⇧⌘Z redoes the Clear", text.isEmpty, text.debugDescription)
+            },
+            { [self] in
+                controller.undo()
+                check("Undo from the … menu brings it back", text == full, text.debugDescription)
+                check("focus stays in the text", window.firstResponder === textView)
+            },
+        ]
+        perform(#selector(nextStep), with: nil, afterDelay: 0.2)
+    }
+
+    @objc private func nextStep() {
+        guard !steps.isEmpty else {
+            writeReport()
+            NSApp.terminate(nil)
+            return
+        }
+        steps.removeFirst()()
+        // An event for the main loop to process: NSApplication ends the undo group after each
+        // event, exactly as after a real key press.
+        postTick()
+        perform(#selector(nextStep), with: nil, afterDelay: 0.2)
+    }
+
+    /// Runs after "main": everything it left must be back.
+    private func relaunchPhase() {
+        check("text has focus at launch", window.firstResponder === textView)
+        check("buffer survived quit", text == "Привет Grüße hello 👋", text.debugDescription)
+        check("cursor survived quit", textView.selectedRange().location == 7, "\(textView.selectedRange())")
+        check("font survived quit", controller.font == .mono && textView.font?.isFixedPitch == true)
+        check("spelling switch survived quit", !textView.isContinuousSpellCheckingEnabled)
+        checkSpellingMarksInBuffer()
+    }
+
+    /// Types and then waits to be killed with -9 by the script.
+    private func typePhase() {
+        textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        type(" typed before kill")
+        note("typed, waiting for kill")
+        writeReport()
+        wait(60)
+    }
+
+    /// Expects an unreadable buffer.md.
+    private func brokenPhase() {
+        check("starts with an empty buffer", text.isEmpty, text.debugDescription)
+        check("tells the owner", window.attachedSheet is NSPanel, "\(String(describing: window.attachedSheet))")
+        if let sheet = window.attachedSheet { window.endSheet(sheet) }
+    }
+
+    /// Expects a 5000-line buffer and a saved scroll offset of 20000.
+    private func scrollPhase() {
+        let clip = textView.enclosingScrollView!.contentView
+        check("scroll position restored", abs(clip.bounds.origin.y - 20000) < 2, "\(clip.bounds.origin.y)")
+        check("cursor restored in long buffer", textView.selectedRange().location == 100, "\(textView.selectedRange())")
+        textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        let start = Date()
+        typeFast("typing at the end of a long buffer")
+        let perKey = Date().timeIntervalSince(start) / 34
+        check("typing at the end stays fast", perKey < 0.02, String(format: "%.1f ms per key", perKey * 1000))
+        let screenRect = textView.firstRect(forCharacterRange: textView.selectedRange(), actualRange: nil)
+        let caret = textView.convert(window.convertFromScreen(screenRect), from: nil)
+        check("cursor scrolled into view", textView.visibleRect.insetBy(dx: -1, dy: -1).intersects(caret.insetBy(dx: 0, dy: -1)),
+              "caret \(caret), visible \(textView.visibleRect)")
+        wait(0.6)
+    }
+
+    // MARK: Pieces
+
+    private func menuItems() -> [String: NSMenuItem] {
+        var result: [String: NSMenuItem] = [:]
+        func walk(_ menu: NSMenu, path: String) {
+            for item in menu.items where !item.isSeparatorItem {
+                let key = path.isEmpty ? item.title : "\(path) > \(item.title)"
+                result[key] = item
+                if let submenu = item.submenu { walk(submenu, path: key) }
+            }
+        }
+        if let main = NSApp.mainMenu { walk(main, path: "") }
+        return result
+    }
+
+    private func checkMenus() {
+        let items = menuItems()
+        func has(_ path: String, _ key: String? = nil, _ modifiers: NSEvent.ModifierFlags? = nil) {
+            guard let item = items[path] else { check("menu \(path)", false, "missing"); return }
+            if let key {
+                let same = item.keyEquivalent.lowercased() == key
+                    && (modifiers == nil || item.keyEquivalentModifierMask.intersection([.command, .shift, .option, .control]) == modifiers)
+                check("menu \(path) \(key.debugDescription)", same,
+                      "has \(item.keyEquivalent.debugDescription) \(item.keyEquivalentModifierMask.rawValue)")
+            } else {
+                check("menu \(path)", true)
+            }
+        }
+        has("File > Save…", "s", .command)
+        has("File > Share…", "e", [.command, .shift])
+        has("File > Close", "w", .command)
+        check("no File > New", !items.keys.contains { $0.hasPrefix("File > New") },
+              items.keys.filter { $0.hasPrefix("File >") }.sorted().joined(separator: ", "))
+        check("no File > Open", !items.keys.contains { $0.hasPrefix("File > Open") })
+        has("Edit > Undo", "z", .command)
+        has("Edit > Redo", "z", [.command, .shift])
+        has("Edit > Cut", "x", .command)
+        has("Edit > Copy", "c", .command)
+        has("Edit > Paste", "v", .command)
+        has("Edit > Select All", "a", .command)
+        has("Edit > Clear", "\u{8}", [.command, .shift])
+        has("Edit > Open Link", "\r", .command)
+        has("Edit > Find > Find…", "f", .command)
+        // The system remaps ⌘; to the current keyboard layout (⌘Ü on a German one).
+        has("Edit > Spelling and Grammar > Check Document Now")
+        has("Edit > Spelling and Grammar > Check Spelling While Typing")
+        has("Edit > Substitutions > Smart Quotes")
+        has("Format > System", "1", .command)
+        has("Format > Serif", "2", .command)
+        has("Format > Mono", "3", .command)
+        has("Note > Quit Note", "q", .command)
+        note("menus: " + items.keys.sorted().joined(separator: " | "))
+    }
+
+    private func checkActionMenu() {
+        let menu = controller.buildActionMenu()
+        let titles = menu.items.map { $0.isSeparatorItem ? "—" : $0.title }
+        check("… menu items", titles == ["Share", "Save…", "—", "Font", "—", "Undo", "Clear"], titles.joined(separator: ","))
+        let fonts = menu.items.first { $0.title == "Font" }?.submenu?.items.map(\.title) ?? []
+        check("… Font submenu", fonts == ["System", "Serif", "Mono"], fonts.joined(separator: ","))
+    }
+
+    private func checkSpelling() {
+        check("spell checking while typing is on by default", textView.isContinuousSpellCheckingEnabled)
+        let checker = NSSpellChecker.shared
+        check("language is detected automatically", checker.automaticallyIdentifiesLanguages)
+        let languages = checker.availableLanguages
+        note("spelling languages available: \(languages.joined(separator: ","))")
+        for (name, sample, wrong) in Self.spellingSamples {
+            // The same unified check NSTextView runs while typing, with the language detected.
+            var orthography: NSOrthography?
+            let results = checker.check(
+                sample, range: NSRange(location: 0, length: (sample as NSString).length),
+                types: NSTextCheckingResult.CheckingType.spelling.rawValue, options: nil,
+                inSpellDocumentWithTag: textView.spellCheckerDocumentTag, orthography: &orthography, wordCount: nil)
+            let found = results.map { (sample as NSString).substring(with: $0.range) }
+            check("\(name) misspelling found", found == [wrong],
+                  "found \(found), language \(orthography?.dominantLanguage ?? "?")")
+        }
+    }
+
+    static let spellingSamples = [
+        ("English", "This sentence has a wrogn word in it.", "wrogn"),
+        ("German", "Dieser Satz hat ein falsches Wortt in der Mitte.", "Wortt"),
+        ("Russian", "В этом предложении есть ошибкка посередине.", "ошибкка"),
+    ]
+
+    /// Puts all three languages into one buffer and reads back what the text view underlined.
+    private func checkSpellingMarksInBuffer() {
+        textView.isContinuousSpellCheckingEnabled = true
+        textView.string = Self.spellingSamples.map(\.1).joined(separator: "\n")
+        wait(3)
+        var marked: [String] = []
+        let string = text as NSString
+        if let layout = textView.textLayoutManager, let content = layout.textContentManager {
+            layout.enumerateRenderingAttributes(from: layout.documentRange.location, reverse: false) { _, attributes, range in
+                if attributes[.spellingState] != nil {
+                    let start = content.offset(from: content.documentRange.location, to: range.location)
+                    let end = content.offset(from: content.documentRange.location, to: range.endLocation)
+                    marked.append(string.substring(with: NSRange(location: start, length: end - start)))
+                }
+                return true
+            }
+        }
+        let expected = Self.spellingSamples.map(\.2)
+        check("buffer underlines ru/de/en mistakes together", Set(marked) == Set(expected), "marked \(marked)")
+    }
+}
+#endif
