@@ -233,12 +233,12 @@ final class SelfTest: NSObject {
         check("default font size", controller.fontSize == EntSettings.defaultFontSize, "\(controller.fontSize)")
         press("+", code: 30, modifiers: .command)
         press("+", code: 30, modifiers: .command)
-        check("⌘+ twice → 18 pt", controller.fontSize == 18 && textView.font?.pointSize == 18,
+        check("⌘+ twice → 16 pt", controller.fontSize == 16 && textView.font?.pointSize == 16,
               "\(controller.fontSize) \(String(describing: textView.font))")
         let sizeAtStart = (textView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize
-        check("size applies to the whole buffer", sizeAtStart == 18, "\(String(describing: sizeAtStart))")
+        check("size applies to the whole buffer", sizeAtStart == 16, "\(String(describing: sizeAtStart))")
         press("-", code: 44, modifiers: .command)
-        check("⌘- → 17 pt", controller.fontSize == 17, "\(controller.fontSize)")
+        check("⌘- → 15 pt", controller.fontSize == 15, "\(controller.fontSize)")
         press("0", code: 29, modifiers: .command)
         check("⌘0 → default size", controller.fontSize == EntSettings.defaultFontSize, "\(controller.fontSize)")
         for _ in 0..<30 { controller.smallerFont() }
@@ -263,7 +263,7 @@ final class SelfTest: NSObject {
         let pastedColor = boldRange.location == NSNotFound ? nil
             : textView.textStorage?.attribute(.foregroundColor, at: boldRange.location, effectiveRange: nil) as? NSColor
         check("⌘V pastes", boldRange.location != NSNotFound, text.debugDescription)
-        check("paste is plain text", pastedFont?.pointSize == 18 && pastedFont?.isFixedPitch == true
+        check("paste is plain text", pastedFont?.pointSize == 16 && pastedFont?.isFixedPitch == true
               && pastedColor != .systemPink, "\(String(describing: pastedFont)) \(String(describing: pastedColor))")
         pasteboard.clearContents()
         if let saved { pasteboard.setString(saved, forType: .string) }
@@ -283,7 +283,8 @@ final class SelfTest: NSObject {
         check("⌘S opens the system save panel", panel != nil, "\(String(describing: window.attachedSheet))")
         if let panel {
             let name = panel.nameFieldStringValue
-            check("file name is <8 hex>.md", name.wholeMatch(of: /[0-9a-f]{8}\.md/) != nil, name)
+            check("file name is <date>_<8 hex>.md", name.wholeMatch(of: /\d{4}-\d{2}-\d{2}_[0-9a-f]{8}\.md/) != nil
+                  && name.hasPrefix(BufferStore.randomFileName().prefix(11)), name)
             check("Markdown is the default type", panel.allowedContentTypes.first == EntController.markdownType
                   && EntController.markdownType.preferredFilenameExtension == "md",
                   "\(panel.allowedContentTypes)")
@@ -390,7 +391,7 @@ final class SelfTest: NSObject {
         check("buffer survived quit", text == "Привет Grüße hello 👋", text.debugDescription)
         check("cursor survived quit", textView.selectedRange().location == 7, "\(textView.selectedRange())")
         check("font survived quit", controller.font == .mono && textView.font?.fontName == EntController.monoFontName)
-        check("font size survived quit", controller.fontSize == 18 && textView.font?.pointSize == 18,
+        check("font size survived quit", controller.fontSize == 16 && textView.font?.pointSize == 16,
               "\(controller.fontSize) \(String(describing: textView.font))")
         check("spelling switch survived quit", !textView.isContinuousSpellCheckingEnabled)
         checkSpellingMarksInBuffer()
@@ -487,7 +488,7 @@ final class SelfTest: NSObject {
         check("40 lines are visible", fullyVisible >= 40 && fullyVisible <= 41, "\(fullyVisible) lines, height \(visible)")
         textView.string = ""
 
-        // Full screen: the text keeps to a centred column 736 pt wide, as the chat in T3 Code.
+        // Full screen: the text keeps to a centred column 81 columns wide.
         textView.string = String(repeating: "word ", count: 400)
         window.toggleFullScreen(nil)
         wait(2.5)
@@ -495,13 +496,23 @@ final class SelfTest: NSObject {
         note("full screen entered: \(fullScreen), window \(window.frame.size)")
         if !fullScreen {
             // Not active (launched from a background shell): check the layout part on its own.
-            textView.maxTextWidth = EntController.fullScreenTextWidth
+            textView.maxTextWidth = controller.fullScreenTextWidth
             textView.setFrameSize(NSSize(width: 1600, height: textView.frame.height))
         }
         let column = textView.textContainer!.size.width - 2 * textView.textContainer!.lineFragmentPadding
         let left = textView.textContainerInset.width
         let right = textView.frame.width - left - textView.textContainer!.size.width
-        check("full screen text column is 736 pt", abs(column - 736) <= 1, "\(column)")
+        check("full screen text column is 81 columns", abs(column - controller.fullScreenTextWidth) <= 1, "\(column)")
+        let zeros81 = String(repeating: "0", count: 81)
+        textView.string = zeros81 + "\n" + zeros81 + "0"
+        let columnLayout = textView.textLayoutManager!
+        columnLayout.ensureLayout(for: columnLayout.documentRange)
+        var columnLines: [Int] = []
+        columnLayout.enumerateTextLayoutFragments(from: columnLayout.documentRange.location, options: [.ensuresLayout]) {
+            columnLines.append($0.textLineFragments.count)
+            return true
+        }
+        check("81 columns fit, 82 wrap", columnLines == [1, 2], "\(columnLines)")
         check("full screen column is centred", abs(left - right) <= 1, "left \(left), right \(right)")
         if fullScreen {
             window.toggleFullScreen(nil)

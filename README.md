@@ -24,13 +24,14 @@ choose Clear.
 - **⌘O opens a text file into the buffer.** The file's text replaces the buffer (⌘Z brings the old
   text back); the buffer is not tied to the file afterwards. UTF-8 and UTF-16 text is accepted,
   binary files are refused.
-- **⌘S saves a copy of the buffer** to a file through the system save panel, with a random name
-  such as `3fa9c1e7.md` already filled in. The buffer stays as it is.
+- **⌘S saves a copy of the buffer** to a file through the system save panel, with a name
+  made of today's date and a random hash, such as `2026-12-06_3fa9c1e7.md`, already filled in.
+  The buffer stays as it is.
 - **Three fonts:** System, Serif (New York) and Mono
   ([JetBrains Mono](https://www.jetbrains.com/lp/mono/), bundled under the SIL Open Font License).
-  Font size from 9 to 48 pt with ⌘+ / ⌘- / ⌘0.
-- **Centred column in full screen.** The text keeps to a 736 pt column in the middle of the
-  screen, as wide as the chat in T3 Code; in a window it uses the whole width.
+  Mono at 14 pt is the default. Font size from 9 to 48 pt with ⌘+ / ⌘- / ⌘0.
+- **Centred column in full screen.** The text keeps to a column of 81 characters in the middle of
+  the screen; it follows the font size. In a window it uses the whole width.
 - **Opens at 90 columns × 40 lines** of the current font; Window → Default Window Size (⌥⌘0)
   returns to that size.
 - **Basic Markdown colouring.** Headings and `**bold**` in bold, `*italic*` in italics, list markers

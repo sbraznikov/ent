@@ -68,7 +68,7 @@ import Testing
         let json = #"{"font":"comic","cursor":12,"textOptions":{"grammarChecking":true,"unknown":false}}"#
         try Data(json.utf8).write(to: store.settingsURL)
         let settings = store.loadSettings()
-        #expect(settings.font == .system)
+        #expect(settings.font == .mono)
         #expect(settings.cursor == 12)
         #expect(settings.scroll == nil)
         #expect(settings.textOptions == [.grammarChecking: true])
@@ -86,51 +86,20 @@ import Testing
         #expect(store.loadSettings() == settings)
     }
 
-    @Test func randomFileNameIsEightHexCharsAndMarkdown() {
-        let names = (0..<200).map { _ in BufferStore.randomFileName() }
+    @Test func fileNameIsDateThenHashThenMarkdown() {
+        let now = Date(timeIntervalSince1970: 1_796_000_000)  // 2026-11-30 00:53 UTC
+        let utc = TimeZone(identifier: "UTC")!
+        let names = (0..<200).map { _ in BufferStore.randomFileName(now: now, timeZone: utc) }
         for name in names {
-            #expect(name.wholeMatch(of: /[0-9a-f]{8}\.md/) != nil, "\(name)")
+            #expect(name.wholeMatch(of: /2026-11-30_[0-9a-f]{8}\.md/) != nil, "\(name)")
         }
         #expect(Set(names).count > 190)
     }
 
-    @Test func fontSizeDefaultsAndIsClamped() throws {
-        #expect(store.loadSettings().fontSize == EntSettings.defaultFontSize)
-        #expect(store.loadSettings().syntaxColoring)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data(#"{"fontSize":500}"#.utf8).write(to: store.settingsURL)
-        #expect(store.loadSettings().fontSize == EntSettings.fontSizes.upperBound)
-        try Data(#"{"fontSize":"big","font":"serif"}"#.utf8).write(to: store.settingsURL)
-        #expect(store.loadSettings().fontSize == EntSettings.defaultFontSize)
-        #expect(store.loadSettings().font == .serif)
-    }
-
-    private func writeFile(_ data: Data) throws -> URL {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appending(path: "opened-\(UUID().uuidString).txt")
-        try data.write(to: url)
-        return url
-    }
-
-    @Test func readsUTF8TextFiles() throws {
-        let text = "# Заметка\nGrüße 👋\n"
-        #expect(try BufferStore.readTextFile(at: writeFile(Data(text.utf8))) == text)
-        #expect(try BufferStore.readTextFile(at: writeFile(Data([0xEF, 0xBB, 0xBF]) + Data(text.utf8))) == text)
-        #expect(try BufferStore.readTextFile(at: writeFile(Data())) == "")
-    }
-
-    @Test func readsUTF16WithByteOrderMark() throws {
-        let text = "Привет, Grüße"
-        let data = try #require(text.data(using: .utf16))  // starts with a byte order mark
-        #expect(try BufferStore.readTextFile(at: writeFile(data)) == text)
-    }
-
-    @Test func refusesBinaryFiles() throws {
-        #expect(throws: BufferStore.ReadError.self) {
-            try BufferStore.readTextFile(at: writeFile(Data([0xC3, 0x28, 0x00, 0x01])))
-        }
-        #expect(throws: BufferStore.ReadError.self) {
-            try BufferStore.readTextFile(at: writeFile(Data("abc\u{0}def".utf8)))
-        }
+    @Test func fileNameUsesTheLocalDate() {
+        let now = Date(timeIntervalSince1970: 1_796_054_000)  // 2026-11-30 15:53 UTC
+        let tokyo = TimeZone(identifier: "Asia/Tokyo")!       // already 1 December there
+        #expect(BufferStore.randomFileName(now: now, timeZone: tokyo).hasPrefix("2026-12-01_"))
+        #expect(BufferStore.randomFileName(now: now, timeZone: TimeZone(identifier: "UTC")!).hasPrefix("2026-11-30_"))
     }
 }

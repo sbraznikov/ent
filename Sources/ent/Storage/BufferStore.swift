@@ -25,7 +25,7 @@ nonisolated enum TextOption: String, CaseIterable, Codable, Sendable {
 }
 
 nonisolated struct EntSettings: Codable, Equatable, Sendable {
-    var font: EntFont = .system
+    var font: EntFont = .mono
     /// Point size of the text, the same for every font.
     var fontSize: Double = EntSettings.defaultFontSize
     /// Basic Markdown colouring of the buffer.
@@ -37,7 +37,7 @@ nonisolated struct EntSettings: Codable, Equatable, Sendable {
     /// Only the switches the owner changed. A missing one follows the system default.
     var textOptions: [TextOption: Bool] = [:]
 
-    static let defaultFontSize: Double = 16
+    static let defaultFontSize: Double = 14
     static let fontSizes: ClosedRange<Double> = 9 ... 48
 
     init() {}
@@ -49,7 +49,7 @@ nonisolated struct EntSettings: Codable, Equatable, Sendable {
     /// Reads whatever is valid and falls back to the default for the rest.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        font = (try? container.decodeIfPresent(EntFont.self, forKey: .font)) ?? .system
+        font = (try? container.decodeIfPresent(EntFont.self, forKey: .font)) ?? .mono
         let size = (try? container.decodeIfPresent(Double.self, forKey: .fontSize)) ?? Self.defaultFontSize
         fontSize = min(max(size, Self.fontSizes.lowerBound), Self.fontSizes.upperBound)
         syntaxColoring = (try? container.decodeIfPresent(Bool.self, forKey: .syntaxColoring)) ?? true
@@ -182,8 +182,13 @@ nonisolated struct BufferStore: Sendable {
         return text
     }
 
-    /// The name suggested in the save dialog: 8 random lowercase hex characters and `.md`.
-    static func randomFileName() -> String {
-        String(format: "%08x.md", UInt32.random(in: .min ... .max))
+    /// The name suggested in the save dialog: today's local date, then 8 random lowercase hex
+    /// characters, then `.md`, for example `2026-12-06_3fa9c1e7.md`.
+    static func randomFileName(now: Date = .now, timeZone: TimeZone = .current) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let day = calendar.dateComponents([.year, .month, .day], from: now)
+        return String(format: "%04d-%02d-%02d_%08x.md", day.year ?? 0, day.month ?? 0, day.day ?? 0,
+                      UInt32.random(in: .min ... .max))
     }
 }

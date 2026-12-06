@@ -30,8 +30,8 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
     static let saveDelay: TimeInterval = 0.4
     static let topInset: CGFloat = 44
     static let textInset = NSSize(width: 18, height: 8)
-    /// The text column in full screen: the width of the chat column in T3 Code (46rem).
-    static let fullScreenTextWidth: CGFloat = 736
+    /// The text column in full screen, in columns of the current font.
+    static let fullScreenColumns = 81
 
     init(store: BufferStore = BufferStore()) {
         self.store = store
@@ -156,6 +156,10 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         if let storage = textView.textStorage {
             highlighter.restyleAll(storage)
         }
+        // The full-screen column is counted in columns, so it follows the font.
+        if textView.maxTextWidth != nil {
+            updateTextColumn()
+        }
     }
 
     static func nsFont(for choice: EntFont, size: Double) -> NSFont {
@@ -205,6 +209,16 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
     static let defaultColumns = 90
     static let defaultLines = 40
 
+    /// The width of one column: "0" in the current font, exact for the mono font.
+    var columnWidth: CGFloat {
+        ("0" as NSString).size(withAttributes: [.font: Self.nsFont(for: font, size: fontSize)]).width
+    }
+
+    /// `fullScreenColumns` of the current font, without the line padding.
+    var fullScreenTextWidth: CGFloat {
+        (columnWidth * CGFloat(Self.fullScreenColumns)).rounded(.up)
+    }
+
     /// A window that shows `defaultColumns` × `defaultLines` of text in the current font.
     /// Columns are measured with the width of "0", which is exact for the mono font.
     var defaultWindowSize: CGSize {
@@ -241,7 +255,7 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
     func updateTextColumn(fullScreen: Bool? = nil) {
         guard let textView else { return }
         let isFullScreen = fullScreen ?? textView.window?.styleMask.contains(.fullScreen) ?? false
-        textView.maxTextWidth = isFullScreen ? Self.fullScreenTextWidth : nil
+        textView.maxTextWidth = isFullScreen ? fullScreenTextWidth : nil
     }
 
     /// Puts the cursor and the scroll position back where they were when the app closed.

@@ -49,7 +49,7 @@ echo "== files after quit"
 [[ "$(cat "$DATA/buffer.md")" == "Привет Grüße hello 👋" ]]; expect "buffer.md written on quit (UTF-8)" $?
 grep -q '"continuousSpellChecking" : false' "$DATA/settings.json"; expect "spelling switch saved" $?
 grep -q '"font" : "mono"' "$DATA/settings.json"; expect "font saved" $?
-grep -q '"fontSize" : 18' "$DATA/settings.json"; expect "font size saved" $?
+grep -q '"fontSize" : 16' "$DATA/settings.json"; expect "font size saved" $?
 [[ -f "$DATA/exported.md" ]]; expect "⌘S wrote exported.md" $?
 
 # 2. Relaunch: everything comes back.
