@@ -445,7 +445,7 @@ final class SelfTest: NSObject {
         check("opening is one undo step named Open", textView.undoManager?.undoActionName == "Open",
               textView.undoManager?.undoActionName ?? "nil")
         check("opened text gets the buffer font", (textView.textStorage?.attribute(.font, at: 0, effectiveRange: nil)
-              as? NSFont)?.fontName == EntController.monoFontName)
+              as? NSFont)?.familyName == "JetBrains Mono")
         wait(0.2)
         let linkAt = (text as NSString).range(of: "example").location
         check("links in the opened file work", textView.textStorage?.attribute(.link, at: linkAt, effectiveRange: nil) != nil)
@@ -455,6 +455,8 @@ final class SelfTest: NSObject {
         let before = text
         check("binary file is refused", (try? controller.load(from: binary)) == nil)
         check("buffer untouched after a refused file", text == before)
+
+        checkColoring()
 
         // Window → Default Window Size: 90 columns × 40 lines of JetBrains Mono.
         controller.resizeWindowToDefault()
@@ -484,6 +486,69 @@ final class SelfTest: NSObject {
         let fullyVisible = fragments.filter { $0.maxY <= visible + 0.5 }.count + 1
         check("40 lines are visible", fullyVisible >= 40 && fullyVisible <= 41, "\(fullyVisible) lines, height \(visible)")
         textView.string = ""
+    }
+
+    /// Basic Markdown colouring, with system colours only.
+    private func checkColoring() {
+        let sample = [
+            "# Heading", "Buy **milk** and *bread* and _rye_.", "- [x] done item", "- [ ] open `code` item",
+            "1. first", "> quoted", "```sh", "**not bold** in a block", "```", "after the block",
+        ].joined(separator: "\n")
+        textView.string = sample
+        func attribute(_ key: NSAttributedString.Key, _ needle: String, offset: Int = 0) -> Any? {
+            let range = (text as NSString).range(of: needle)
+            guard range.location != NSNotFound else { return nil }
+            return textView.textStorage?.attribute(key, at: range.location + offset, effectiveRange: nil)
+        }
+        func font(_ needle: String, offset: Int = 0) -> NSFont? { attribute(.font, needle, offset: offset) as? NSFont }
+        func color(_ needle: String, offset: Int = 0) -> NSColor? { attribute(.foregroundColor, needle, offset: offset) as? NSColor }
+        func traits(_ needle: String, offset: Int = 0) -> NSFontDescriptor.SymbolicTraits {
+            font(needle, offset: offset)?.fontDescriptor.symbolicTraits ?? []
+        }
+
+        check("heading is bold", traits("Heading").contains(.bold), "\(String(describing: font("Heading")))")
+        check("# marker is faint", color("# Heading") == .tertiaryLabelColor)
+        check("**bold** is bold", traits("milk").contains(.bold) && color("**milk") == .tertiaryLabelColor)
+        check("*italic* is italic", traits("bread").contains(.italic), "\(String(describing: font("bread")))")
+        check("_italic_ is italic", traits("rye").contains(.italic))
+        check("plain text stays plain", traits("Buy").isDisjoint(with: [.bold, .italic]) && color("Buy") == .labelColor)
+        check("list marker in accent colour", color("- [x]") == .controlAccentColor && color("1. first") == .controlAccentColor)
+        check("done task struck through", attribute(.strikethroughStyle, "done item") != nil && color("done item") == .secondaryLabelColor)
+        check("open task not struck through", attribute(.strikethroughStyle, "open") == nil)
+        check("inline code is mono and pink", color("`code`", offset: 1) == .systemPink
+              && font("`code`", offset: 1)?.isFixedPitch == true)
+        check("quote is grey", color("quoted") == .secondaryLabelColor)
+        check("code block is mono and grey, no Markdown inside", color("not bold") == .secondaryLabelColor
+              && !traits("not bold").contains(.bold))
+        check("text after the block is normal", color("after the block") == .labelColor)
+
+        // Opening a fence at the top turns the following lines into code, closing it turns them back.
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        textView.insertText("```\n", replacementRange: NSRange(location: 0, length: 0))
+        check("new fence recolours the lines below", color("Heading") == .secondaryLabelColor
+              && color("not bold") == .labelColor && color("after the block") == .secondaryLabelColor,
+              "\(String(describing: color("Heading"))) \(String(describing: color("not bold")))")
+        textView.setSelectedRange(NSRange(location: 0, length: 4))
+        textView.insertText("", replacementRange: NSRange(location: 0, length: 4))
+        check("removed fence restores them", color("# Heading") == .tertiaryLabelColor && color("not bold") == .secondaryLabelColor)
+
+        // Typing keeps the colouring up to date.
+        textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        type("\nsome **new**")
+        wait(0.1)
+        check("typed **bold** is bold", traits("new").contains(.bold))
+
+        // A synthesized ⇧⌘H is taken by ⌘H (Hide); the shortcut itself is checked in checkMenus().
+        func toggleColoring() {
+            guard let item = menuItems()["Format > Syntax Coloring"], let menu = item.menu else { return }
+            menu.performActionForItem(at: menu.index(of: item))
+            wait(0.2)
+        }
+        toggleColoring()
+        check("Syntax Coloring turns colouring off", !controller.syntaxColoring && color("quoted") == .labelColor
+              && !traits("Heading").contains(.bold), "\(controller.syntaxColoring)")
+        toggleColoring()
+        check("Syntax Coloring turns it back on", controller.syntaxColoring && traits("Heading").contains(.bold))
     }
 
     /// Expects a 5000-line buffer and a saved scroll offset of 20000.
@@ -556,6 +621,7 @@ final class SelfTest: NSObject {
         has("Format > Bigger", "+", .command)
         has("Format > Smaller", "-", .command)
         has("Format > Default Font Size", "0", .command)
+        has("Format > Syntax Coloring", "h", [.command, .shift])
         has("Window > Default Window Size", "0", [.command, .option])
         has("ent > Quit ent", "q", .command)
         note("menus: " + items.keys.sorted().joined(separator: " | "))

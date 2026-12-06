@@ -105,27 +105,3 @@ final class EntTextView: NSTextView {
         if window != nil { onMoveToWindow?() }
     }
 }
-
-/// Marks web and mail addresses as links. Only the paragraphs that changed are looked at, and
-/// only the link attribute is touched, so spelling marks and the font stay as they are.
-nonisolated final class LinkHighlighter: NSObject, NSTextStorageDelegate {
-    private let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-
-    func textStorage(
-        _ textStorage: NSTextStorage,
-        didProcessEditing editedMask: NSTextStorageEditActions,
-        range editedRange: NSRange,
-        changeInLength delta: Int
-    ) {
-        guard editedMask.contains(.editedCharacters), let detector else { return }
-        let string = textStorage.string
-        let range = (string as NSString).paragraphRange(for: editedRange)
-        guard range.length > 0 else { return }
-        textStorage.removeAttribute(.link, range: range)
-        detector.enumerateMatches(in: string, options: [], range: range) { match, _, _ in
-            if let match, let url = match.url {
-                textStorage.addAttribute(.link, value: url, range: match.range)
-            }
-        }
-    }
-}

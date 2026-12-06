@@ -49,6 +49,11 @@ struct EntCommands: Commands {
                 .keyboardShortcut("-", modifiers: .command)
             Button("Default Font Size") { controller.resetFontSize() }
                 .keyboardShortcut("0", modifiers: .command)
+            Divider()
+            Toggle("Syntax Coloring", isOn: Binding(
+                get: { controller.syntaxColoring },
+                set: { controller.setSyntaxColoring($0) }))
+                .keyboardShortcut("h", modifiers: [.command, .shift])
         }
 
         CommandGroup(after: .windowSize) {

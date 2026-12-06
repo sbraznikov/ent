@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
     @Published private(set) var font: EntFont
     @Published private(set) var fontSize: Double
+    @Published private(set) var syntaxColoring: Bool
     @Published private(set) var isEmpty = true
     @Published private(set) var canUndo = false
 
@@ -14,7 +15,7 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
     private var settings: EntSettings
     private(set) weak var textView: EntTextView?
     private weak var scrollView: NSScrollView?
-    private let linkHighlighter = LinkHighlighter()
+    private let highlighter: Highlighter
     private var brokenBufferCopy: URL?
     /// The buffer as read at launch, until the text view takes it over.
     private var initialText: String
@@ -35,6 +36,12 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         settings = store.loadSettings()
         font = settings.font
         fontSize = settings.fontSize
+        syntaxColoring = settings.syntaxColoring
+        highlighter = Highlighter(fonts: .init(
+            regular: Self.nsFont(for: settings.font, size: settings.fontSize),
+            code: Self.codeFont(for: settings.font, size: settings.fontSize),
+            paragraphStyle: Self.paragraphStyle))
+        highlighter.coloring = settings.syntaxColoring
         // Read before any view exists: SwiftUI ignores state published while it builds views,
         // and the menu bar would keep a stale "empty".
         let loaded = store.loadBuffer()
@@ -101,7 +108,7 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         }
         textView.onClear = { [weak self] in self?.clear() }
 
-        textView.textStorage?.delegate = linkHighlighter
+        textView.textStorage?.delegate = highlighter
         applyFont()
 
         textView.string = initialText
@@ -119,7 +126,9 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
             name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
     }
 
-    private var paragraphStyle: NSParagraphStyle {
+    private var paragraphStyle: NSParagraphStyle { Self.paragraphStyle }
+
+    private static var paragraphStyle: NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = 3
         return style
@@ -134,14 +143,12 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
             .foregroundColor: NSColor.labelColor,
             .paragraphStyle: paragraphStyle,
         ]
-        if let storage = textView.textStorage, storage.length > 0 {
-            let full = NSRange(location: 0, length: storage.length)
-            storage.beginEditing()
-            storage.addAttribute(.font, value: nsFont, range: full)
-            storage.addAttribute(.paragraphStyle, value: paragraphStyle, range: full)
-            storage.endEditing()
+        highlighter.fonts = .init(regular: nsFont, code: Self.codeFont(for: font, size: fontSize),
+                                  paragraphStyle: paragraphStyle)
+        highlighter.coloring = syntaxColoring
+        if let storage = textView.textStorage {
+            highlighter.restyleAll(storage)
         }
-        textView.font = nsFont
     }
 
     static func nsFont(for choice: EntFont, size: Double) -> NSFont {
@@ -165,17 +172,24 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
 
     static let monoFontName = "JetBrainsMono-Regular"
 
+    /// Code spans and blocks: JetBrains Mono, a point smaller next to the proportional fonts.
+    static func codeFont(for choice: EntFont, size: Double) -> NSFont {
+        choice == .mono ? nsFont(for: .mono, size: size) : nsFont(for: .mono, size: max(size - 1, 9))
+    }
+
     /// JetBrains Mono ships inside the app (SIL Open Font License), so it works without being
     /// installed. Registered for this process only, once.
     private static let registerBundledFonts: Void = {
-        guard let url = Bundle.main.url(forResource: "JetBrainsMono-Regular", withExtension: "ttf") else {
-            NSLog("ent: JetBrains Mono is missing from the app bundle")
-            return
-        }
-        var error: Unmanaged<CFError>?
-        if !CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error) {
-            // Already registered, for example because it is installed: the font is there either way.
-            NSLog("ent: JetBrains Mono: \(String(describing: error?.takeRetainedValue()))")
+        for style in ["Regular", "Bold", "Italic", "BoldItalic"] {
+            guard let url = Bundle.main.url(forResource: "JetBrainsMono-\(style)", withExtension: "ttf") else {
+                NSLog("ent: JetBrains Mono \(style) is missing from the app bundle")
+                continue
+            }
+            var error: Unmanaged<CFError>?
+            if !CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error) {
+                // Already registered, for example because it is installed: the font is there either way.
+                NSLog("ent: JetBrains Mono \(style): \(String(describing: error?.takeRetainedValue()))")
+            }
         }
     }()
 
@@ -365,6 +379,15 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         guard size != fontSize else { NSSound.beep(); return }
         fontSize = size
         settings.fontSize = size
+        applyFont()
+        markSettingsDirty()
+    }
+
+    func setSyntaxColoring(_ on: Bool) {
+        defer { focus() }
+        guard on != syntaxColoring else { return }
+        syntaxColoring = on
+        settings.syntaxColoring = on
         applyFont()
         markSettingsDirty()
     }

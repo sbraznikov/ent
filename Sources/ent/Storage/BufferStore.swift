@@ -28,6 +28,8 @@ nonisolated struct EntSettings: Codable, Equatable, Sendable {
     var font: EntFont = .system
     /// Point size of the text, the same for every font.
     var fontSize: Double = EntSettings.defaultFontSize
+    /// Basic Markdown colouring of the buffer.
+    var syntaxColoring = true
     /// Cursor position in UTF-16 units.
     var cursor: Int?
     /// Vertical scroll offset of the text.
@@ -41,7 +43,7 @@ nonisolated struct EntSettings: Codable, Equatable, Sendable {
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case font, fontSize, cursor, scroll, textOptions
+        case font, fontSize, syntaxColoring, cursor, scroll, textOptions
     }
 
     /// Reads whatever is valid and falls back to the default for the rest.
@@ -50,6 +52,7 @@ nonisolated struct EntSettings: Codable, Equatable, Sendable {
         font = (try? container.decodeIfPresent(EntFont.self, forKey: .font)) ?? .system
         let size = (try? container.decodeIfPresent(Double.self, forKey: .fontSize)) ?? Self.defaultFontSize
         fontSize = min(max(size, Self.fontSizes.lowerBound), Self.fontSizes.upperBound)
+        syntaxColoring = (try? container.decodeIfPresent(Bool.self, forKey: .syntaxColoring)) ?? true
         cursor = try? container.decodeIfPresent(Int.self, forKey: .cursor)
         scroll = try? container.decodeIfPresent(Double.self, forKey: .scroll)
         let raw = (try? container.decodeIfPresent([String: Bool].self, forKey: .textOptions)) ?? [:]
@@ -62,6 +65,7 @@ nonisolated struct EntSettings: Codable, Equatable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(font, forKey: .font)
         try container.encode(fontSize, forKey: .fontSize)
+        try container.encode(syntaxColoring, forKey: .syntaxColoring)
         try container.encodeIfPresent(cursor, forKey: .cursor)
         try container.encodeIfPresent(scroll, forKey: .scroll)
         let raw = Dictionary(uniqueKeysWithValues: textOptions.map { ($0.key.rawValue, $0.value) })

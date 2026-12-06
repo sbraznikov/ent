@@ -78,6 +78,7 @@ import Testing
         var settings = EntSettings()
         settings.font = .mono
         settings.fontSize = 21
+        settings.syntaxColoring = false
         settings.cursor = 128
         settings.scroll = 412.5
         settings.textOptions = [.continuousSpellChecking: false, .quoteSubstitution: true]
@@ -95,6 +96,7 @@ import Testing
 
     @Test func fontSizeDefaultsAndIsClamped() throws {
         #expect(store.loadSettings().fontSize == EntSettings.defaultFontSize)
+        #expect(store.loadSettings().syntaxColoring)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try Data(#"{"fontSize":500}"#.utf8).write(to: store.settingsURL)
         #expect(store.loadSettings().fontSize == EntSettings.fontSizes.upperBound)

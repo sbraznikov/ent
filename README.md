@@ -31,8 +31,13 @@ choose Clear.
   Font size from 9 to 48 pt with ⌘+ / ⌘- / ⌘0.
 - **Opens at 90 columns × 40 lines** of the current font; Window → Default Window Size (⌥⌘0)
   returns to that size.
+- **Basic Markdown colouring.** Headings and `**bold**` in bold, `*italic*` in italics, list markers
+  in the accent colour, `` `code` `` and fenced blocks in JetBrains Mono, quotes and done tasks
+  (`- [x]`) greyed out, Markdown marks faint. The text itself stays plain Markdown: nothing is
+  hidden or replaced. Format → Syntax Coloring (⇧⌘H) turns it off.
 - **Clickable links** for web and mail addresses.
-- **System look:** light and dark mode, accent colour and contrast settings, no colours of its own.
+- **System look:** light and dark mode, accent colour and contrast settings; every colour is a
+  system colour.
 - **Offline.** No network, no accounts, no dependencies.
 
 The iPhone app's widget and its Insert Above / Below setting are not part of the Mac version.
@@ -48,6 +53,7 @@ The iPhone app's widget and its Insert Above / Below setting are not part of the
 | Open the link at the cursor | ⌘↩ |
 | Font: System / Serif / Mono | ⌘1 / ⌘2 / ⌘3 |
 | Font size: bigger / smaller / default | ⌘+ / ⌘- / ⌘0 |
+| Syntax colouring on / off | ⇧⌘H |
 | Window to 90 × 40 | ⌥⌘0 |
 | Undo / Redo | ⌘Z / ⇧⌘Z |
 | Find / next / previous | ⌘F / ⌘G / ⇧⌘G |
@@ -91,7 +97,7 @@ directory is the Command Line Tools, the scripts use `/Applications/Xcode.app` o
 | File | Contents |
 |---|---|
 | `~/Library/Application Support/ent/buffer.md` | The buffer, UTF-8 |
-| `~/Library/Application Support/ent/settings.json` | Font, font size, cursor, scroll position, Edit menu switches |
+| `~/Library/Application Support/ent/settings.json` | Font, font size, colouring, cursor, scroll position, Edit menu switches |
 
 A `buffer.md` that cannot be read is never overwritten: it is renamed to
 `buffer.md.broken-<date>` and the app tells you.
@@ -103,7 +109,8 @@ A `buffer.md` that cannot be read is never overwritten: it is renamed to
 | `project.yml` | XcodeGen project definition |
 | `Sources/ent/Storage/BufferStore.swift` | Reads and writes the buffer and settings; no UI, unit-tested |
 | `Sources/ent/Editor/EntController.swift` | The text view, saving, every command, the "…" menu |
-| `Sources/ent/Editor/EntTextView.swift` | `NSTextView` subclass and link highlighting |
+| `Sources/ent/Editor/EntTextView.swift` | `NSTextView` subclass |
+| `Sources/ent/Editor/Highlighter.swift` | Markdown colouring and links |
 | `Sources/ent/App/EntApp.swift` | Window and the "…" button |
 | `Sources/ent/App/EntCommands.swift` | Menu bar |
 | `Sources/ent/App/SelfTest.swift` | In-app self-test, Debug builds only |
@@ -118,7 +125,7 @@ folder (`ENT_DATA_DIR`, honoured only in Debug), so your real buffer is never to
 inside the app it presses keys, runs menu commands and checks the results: persistence across quit
 and relaunch, `kill -9` one second after typing, an unreadable buffer, spell checking in English,
 German and Russian, Emacs-style keys, Clear and Undo, the save and open panels, opening files,
-fonts and font sizes, the 90 × 40 window, links, plain-text paste and a 5000-line buffer.
+fonts and font sizes, Markdown colouring, the 90 × 40 window, links, plain-text paste and a 5000-line buffer.
 
 It cannot confirm the out-of-process save and open panels, open the Share menu or judge how the window
 looks; those need a person.
