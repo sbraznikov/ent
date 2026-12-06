@@ -32,8 +32,11 @@ nonisolated struct EntSettings: Codable, Equatable, Sendable {
     var syntaxColoring = true
     /// Cursor position in UTF-16 units.
     var cursor: Int?
-    /// Vertical scroll offset of the text.
-    var scroll: Double?
+    /// The top of the visible text: the UTF-16 offset where the first visible line starts, and
+    /// how far that line is scrolled past the top. Characters, not points, so restoring it needs
+    /// layout only around that line and survives a change of font or window width.
+    var scrollAnchor: Int?
+    var scrollOffset: Double?
     /// Only the switches the owner changed. A missing one follows the system default.
     var textOptions: [TextOption: Bool] = [:]
 
@@ -43,7 +46,7 @@ nonisolated struct EntSettings: Codable, Equatable, Sendable {
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case font, fontSize, syntaxColoring, cursor, scroll, textOptions
+        case font, fontSize, syntaxColoring, cursor, scrollAnchor, scrollOffset, textOptions
     }
 
     /// Reads whatever is valid and falls back to the default for the rest.
@@ -54,7 +57,8 @@ nonisolated struct EntSettings: Codable, Equatable, Sendable {
         fontSize = min(max(size, Self.fontSizes.lowerBound), Self.fontSizes.upperBound)
         syntaxColoring = (try? container.decodeIfPresent(Bool.self, forKey: .syntaxColoring)) ?? true
         cursor = try? container.decodeIfPresent(Int.self, forKey: .cursor)
-        scroll = try? container.decodeIfPresent(Double.self, forKey: .scroll)
+        scrollAnchor = try? container.decodeIfPresent(Int.self, forKey: .scrollAnchor)
+        scrollOffset = try? container.decodeIfPresent(Double.self, forKey: .scrollOffset)
         let raw = (try? container.decodeIfPresent([String: Bool].self, forKey: .textOptions)) ?? [:]
         for (key, value) in raw {
             if let option = TextOption(rawValue: key) { textOptions[option] = value }
@@ -67,7 +71,8 @@ nonisolated struct EntSettings: Codable, Equatable, Sendable {
         try container.encode(fontSize, forKey: .fontSize)
         try container.encode(syntaxColoring, forKey: .syntaxColoring)
         try container.encodeIfPresent(cursor, forKey: .cursor)
-        try container.encodeIfPresent(scroll, forKey: .scroll)
+        try container.encodeIfPresent(scrollAnchor, forKey: .scrollAnchor)
+        try container.encodeIfPresent(scrollOffset, forKey: .scrollOffset)
         let raw = Dictionary(uniqueKeysWithValues: textOptions.map { ($0.key.rawValue, $0.value) })
         try container.encode(raw, forKey: .textOptions)
     }
@@ -78,7 +83,7 @@ nonisolated struct BufferStore: Sendable {
     let directory: URL
 
     static var defaultDirectory: URL {
-        #if DEBUG
+        #if SELFTEST
         // Lets the self-test run against its own folder instead of the real buffer.
         if let override = ProcessInfo.processInfo.environment["ENT_DATA_DIR"] {
             return URL(fileURLWithPath: override, isDirectory: true)

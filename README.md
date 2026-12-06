@@ -15,7 +15,8 @@ choose Clear.
 ## Features
 
 - **One persistent buffer.** Saved 0.4 s after you stop typing, when you switch apps and when you
-  quit. The cursor and scroll position come back too.
+  quit. Writing happens off the main thread, so typing never waits for the disk. The cursor and
+  scroll position come back too.
 - **System spell checking.** On by default, with the language detected automatically, so
   several languages in one buffer are each checked. Choices made in Edit → Spelling and Grammar and
   Edit → Substitutions are remembered.
@@ -90,6 +91,7 @@ Other commands:
 ./build.sh test       # unit tests
 ./build.sh icon       # redraw the app icon
 Scripts/selftest.sh   # drive the running app and check it (see below)
+Scripts/profile.sh    # measure typing latency, launch, memory, CPU and autosave on 200 000 lines
 ```
 
 The app is signed to run locally, so no developer account is needed. If the active developer
@@ -111,9 +113,12 @@ A `buffer.md` that cannot be read is never overwritten: it is renamed to
 |---|---|
 | `project.yml` | XcodeGen project definition |
 | `Sources/ent/Storage/BufferStore.swift` | Reads and writes the buffer and settings; no UI, unit-tested |
+| `Sources/ent/Storage/BufferWriter.swift` | Writes the buffer in the background, newest snapshot only |
+| `Sources/ent/Storage/MarkdownParser.swift` | Linear-time Markdown parsing of one line; unit-tested |
+| `Sources/ent/Storage/FenceIndex.swift` | Where code blocks start, updated edit by edit; unit-tested |
 | `Sources/ent/Editor/EntController.swift` | The text view, saving, every command, the "…" menu |
 | `Sources/ent/Editor/EntTextView.swift` | `NSTextView` subclass |
-| `Sources/ent/Editor/Highlighter.swift` | Markdown colouring and links |
+| `Sources/ent/Editor/Highlighter.swift` | Applies the parsed styles and links to the text, in time-boxed slices |
 | `Sources/ent/App/EntApp.swift` | Window and the "…" button |
 | `Sources/ent/App/EntCommands.swift` | Menu bar |
 | `Sources/ent/App/SelfTest.swift` | In-app self-test, Debug builds only |
@@ -124,14 +129,29 @@ A `buffer.md` that cannot be read is never overwritten: it is renamed to
 ## Self-test
 
 `Scripts/selftest.sh` builds the Debug app and launches it several times against a throwaway data
-folder (`ENT_DATA_DIR`, honoured only in Debug), so your real buffer is never touched. From
+folder (`ENT_DATA_DIR`, honoured only in builds with the `SELFTEST` condition), so your real buffer
+is never touched. From
 inside the app it presses keys, runs menu commands and checks the results: persistence across quit
 and relaunch, `kill -9` one second after typing, an unreadable buffer, spell checking in English,
 German and Russian, Emacs-style keys, Clear and Undo, the save and open panels, opening files,
-fonts and font sizes, Markdown colouring, the 90 × 40 window, the full-screen column, links, plain-text paste and a 5000-line buffer.
+fonts and font sizes, Markdown colouring, the 90 × 40 window, the full-screen column, links,
+plain-text paste, a 5000-line buffer (scroll anchor, typing speed, 20 000 unmatched backticks),
+background saving of a 5.8 MB buffer and the memory the undo history keeps.
 
 It cannot confirm the out-of-process save and open panels, open the Share menu or judge how the window
 looks; those need a person.
+
+## Profile
+
+`Scripts/profile.sh` builds an optimised copy with the self-test compiled in (the Release build
+never has it) and runs it on a 13 MB, 200 000-line Markdown buffer. It reports typing latency
+(p50/p95/p99, key down to drawn) at the end, in the middle, inside a 10 000-character paragraph and
+in Markdown-heavy text; the time from launch to the first keystroke the window takes; memory over
+Open → Clear → Undo; CPU at rest and while scrolling; and what each autosave costs the main thread.
+
+Large buffers stay responsive: lines are styled visible-first in slices of about 8 ms, text is
+written to disk off the main thread, and an Open or Clear that replaces more than 10 MB keeps only
+itself in the undo history.
 
 ## License
 

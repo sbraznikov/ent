@@ -23,7 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let controller = EntController()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        #if DEBUG
+        #if SELFTEST
         SelfTest.startIfRequested(controller: controller)
         #endif
     }
@@ -37,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        controller.flush()
+        controller.flush(waitForDisk: true)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

@@ -20,8 +20,13 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
     /// The buffer as read at launch, until the text view takes it over.
     private var initialText: String
 
-    private var bufferDirty = false
+    /// Saving the buffer: every change gets a new revision; the newest one handed to the writer
+    /// is `submittedRevision`. The writer runs off the main thread.
+    private var writer: BufferWriter!
+    private var revision = 0
+    private var submittedRevision = 0
     private var settingsDirty = false
+    private var scrollMoved = false
     private var saveErrorShown = false
     /// Cursor and scroll are recorded only after they were restored, so the empty state of a
     /// fresh window never overwrites the saved position.
@@ -51,6 +56,11 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         brokenBufferCopy = loaded.brokenCopy
         isEmpty = loaded.text.isEmpty
         super.init()
+        writer = BufferWriter(store: store) { [weak self] result in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.writeFinished(result) }
+            }
+        }
     }
 
     // MARK: - Text view
@@ -112,6 +122,9 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         textView.onClear = { [weak self] in self?.clear() }
 
         textView.textStorage?.delegate = highlighter
+        highlighter.visibleRange = { [weak self] in
+            MainActor.assumeIsolated { self?.visibleCharacters() }
+        }
         applyFont()
 
         textView.string = initialText
@@ -153,8 +166,9 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         highlighter.fonts = .init(regular: nsFont, code: Self.codeFont(for: font, size: fontSize),
                                   paragraphStyle: paragraphStyle)
         highlighter.coloring = syntaxColoring
+        // Only fonts and colours change: the stored Markdown styles are re-applied, not re-parsed.
         if let storage = textView.textStorage {
-            highlighter.restyleAll(storage)
+            highlighter.reapplyAll(storage)
         }
         // The full-screen column is counted in columns, so it follows the font.
         if textView.maxTextWidth != nil {
@@ -260,19 +274,13 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
 
     /// Puts the cursor and the scroll position back where they were when the app closed.
     @objc private func restoreViewState() {
-        guard !restored, let textView, let scrollView else { return }
+        guard !restored, let textView else { return }
         let length = (textView.string as NSString).length
         let cursor = min(max(settings.cursor ?? length, 0), length)
         textView.setSelectedRange(NSRange(location: cursor, length: 0))
 
-        if let scroll = settings.scroll, let layout = textView.textLayoutManager {
-            layout.ensureLayout(for: layout.documentRange)
-            textView.sizeToFit()
-            let clip = scrollView.contentView
-            let maxY = max(textView.frame.height - clip.bounds.height, -Self.topInset)
-            let y = min(max(CGFloat(scroll), -Self.topInset), maxY)
-            clip.scroll(to: NSPoint(x: 0, y: y))
-            scrollView.reflectScrolledClipView(clip)
+        if let anchor = settings.scrollAnchor, restoreScroll(anchor: anchor, offset: settings.scrollOffset ?? 0) {
+            // Restored around the anchor line only.
         } else {
             textView.scrollRangeToVisible(textView.selectedRange())
         }
@@ -280,7 +288,59 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         restored = true
         updateTextColumn()
         focus()
+        #if SELFTEST
+        Self.firstInteractiveAt = Date()
+        #endif
         reportBrokenBuffer()
+    }
+
+    /// Scrolls so that the line starting at UTF-16 offset `anchor` is at the top again, `offset`
+    /// points past it. Lays out only that line; the rest keeps TextKit's estimates.
+    private func restoreScroll(anchor: Int, offset: Double) -> Bool {
+        guard let textView, let scrollView, let layout = textView.textLayoutManager,
+              let content = layout.textContentManager else { return false }
+        let length = (textView.string as NSString).length
+        guard anchor > 0, anchor <= length,
+              let location = content.location(content.documentRange.location, offsetBy: anchor) else { return false }
+        let clip = scrollView.contentView
+        // Laying out the viewport refines TextKit's estimates and can move the line a little,
+        // so measure again after each pass until it stays put.
+        for _ in 0..<4 {
+            layout.ensureLayout(for: NSTextRange(location: location))
+            guard let fragment = layout.textLayoutFragment(for: location) else { return false }
+            let top = fragment.layoutFragmentFrame.minY + textView.textContainerOrigin.y + CGFloat(offset)
+            let y = max(top - Self.topInset, -Self.topInset)
+            if abs(clip.bounds.minY - y) < 0.5 { break }
+            // The view may still be sized from estimates; make room so the scroll is not clamped.
+            let needed = y + clip.bounds.height
+            if textView.frame.height < needed {
+                textView.setFrameSize(NSSize(width: textView.frame.width, height: needed))
+            }
+            clip.scroll(to: NSPoint(x: 0, y: y))
+            scrollView.reflectScrolledClipView(clip)
+            layout.textViewportLayoutController.layoutViewport()
+        }
+        return true
+    }
+
+    /// The anchor of the current scroll position: see `EntSettings.scrollAnchor`.
+    private func currentScrollAnchor() -> (anchor: Int, offset: Double)? {
+        guard let textView, let scrollView, let layout = textView.textLayoutManager,
+              let content = layout.textContentManager else { return nil }
+        let top = scrollView.contentView.bounds.minY + Self.topInset
+        let origin = textView.textContainerOrigin
+        guard let fragment = layout.textLayoutFragment(for: CGPoint(x: 0, y: max(top - origin.y, 0))) else { return nil }
+        let anchor = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+        return (anchor, Double(top - (fragment.layoutFragmentFrame.minY + origin.y)))
+    }
+
+    /// The characters TextKit lays out for the screen, so the highlighter starts there.
+    private func visibleCharacters() -> NSRange? {
+        guard let layout = textView?.textLayoutManager, let content = layout.textContentManager,
+              let viewport = layout.textViewportLayoutController.viewportRange else { return nil }
+        let start = content.offset(from: content.documentRange.location, to: viewport.location)
+        let end = content.offset(from: content.documentRange.location, to: viewport.endLocation)
+        return NSRange(location: start, length: max(end - start, 0))
     }
 
     func focus() {
@@ -301,7 +361,7 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
 
     func textDidChange(_ notification: Notification) {
         refreshState()
-        bufferDirty = true
+        revision += 1
         scheduleBufferSave()
     }
 
@@ -315,11 +375,10 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
 
     // MARK: - Recording settings
 
+    /// Only noted here; the anchor is worked out when the settings are written.
     @objc private func recordScroll() {
-        guard restored, let scrollView else { return }
-        let y = Double(scrollView.contentView.bounds.origin.y)
-        guard settings.scroll != y else { return }
-        settings.scroll = y
+        guard restored else { return }
+        scrollMoved = true
         markSettingsDirty()
     }
 
@@ -342,31 +401,55 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         perform(#selector(saveSettings), with: nil, afterDelay: Self.saveDelay)
     }
 
-    /// Writes everything that has not been written yet. Called on deactivation and quit.
-    func flush() {
+    /// Hands everything not yet saved to be written. Called on deactivation and quit; on quit
+    /// `waitForDisk` holds the app until the last write is done.
+    func flush(waitForDisk: Bool = false) {
         Self.cancelPreviousPerformRequests(withTarget: self)
         saveBuffer()
         saveSettings()
+        if waitForDisk {
+            writer.waitUntilIdle()
+        }
     }
 
+    /// Hands a snapshot of the buffer to the writer: a copy of its UTF-16, all the main thread
+    /// does. Encoding and writing happen on the writer's queue.
     @objc private func saveBuffer() {
-        guard bufferDirty, let textView else { return }
-        do {
-            try store.save(text: textView.string)
-            bufferDirty = false
-            saveErrorShown = false
-        } catch {
-            NSLog("ent: could not save the buffer: \(error)")
-            guard !saveErrorShown else { return }
-            saveErrorShown = true
-            showAlert(
-                message: "ent could not save the buffer",
-                info: "\(error.localizedDescription)\n\nYour text is still here. ent will try again on the next change.")
+        guard revision != submittedRevision, let string = textView?.textStorage?.mutableString else { return }
+        let length = string.length
+        // Straight into uninitialised memory: no zero-filling first.
+        let units = [UInt16](unsafeUninitializedCapacity: length) { buffer, count in
+            if let base = buffer.baseAddress, length > 0 {
+                string.getCharacters(base, range: NSRange(location: 0, length: length))
+            }
+            count = length
         }
+        writer.submit(units, revision: revision)
+        submittedRevision = revision
+    }
+
+    private func writeFinished(_ result: BufferWriter.Result) {
+        guard let error = result.error else {
+            saveErrorShown = false
+            return
+        }
+        NSLog("ent: could not save the buffer: \(error)")
+        // Try again with the next change.
+        if result.revision == submittedRevision { submittedRevision = -1 }
+        guard !saveErrorShown else { return }
+        saveErrorShown = true
+        showAlert(
+            message: "ent could not save the buffer",
+            info: "\(error)\n\nYour text is still here. ent will try again on the next change.")
     }
 
     @objc private func saveSettings() {
         guard settingsDirty else { return }
+        if scrollMoved, let position = currentScrollAnchor() {
+            settings.scrollAnchor = position.anchor
+            settings.scrollOffset = position.offset
+            scrollMoved = false
+        }
         do {
             try store.save(settings: settings)
             settingsDirty = false
@@ -449,12 +532,43 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         focus()
     }
 
+    #if SELFTEST
+    /// When the window first took typing, for the launch measurement.
+    static var firstInteractiveAt: Date?
+
+    var hasQueuedHighlighting: Bool { highlighter.hasQueuedWork }
+
+    /// Finishes queued highlighting at once. For the self-test.
+    func highlighterFinish() {
+        highlighter.finishQueuedWork()
+    }
+    #endif
+
+    /// The undo history keeps the text an Open or Clear replaces. Above this size (UTF-16, as
+    /// the text is held in memory) only the latest such step is kept.
+    static let largeUndoBytes = 10 * 1024 * 1024
+    #if SELFTEST
+    /// Lets the self-test measure the same steps without the budget.
+    static var undoBudget = true
+    #else
+    static let undoBudget = true
+    #endif
+
+    /// Before an Open or Clear that replaces more than `largeUndoBytes`: drop the history, so
+    /// this step stays undoable and earlier large texts are freed. Older small steps go too:
+    /// they were recorded against text that only the dropped steps could bring back.
+    private func limitUndoHistory(replacing length: Int) {
+        guard Self.undoBudget, length * 2 > Self.largeUndoBytes, let undoManager else { return }
+        undoManager.removeAllActions()
+    }
+
     /// Empties the buffer at once. It goes through the text view, so Undo brings the text back.
     func clear() {
         defer { focus() }
         guard let textView else { return }
         let full = NSRange(location: 0, length: (textView.string as NSString).length)
         guard full.length > 0 else { NSSound.beep(); return }
+        limitUndoHistory(replacing: full.length)
         textView.breakUndoCoalescing()
         guard textView.shouldChangeText(in: full, replacementString: "") else { return }
         textView.replaceCharacters(in: full, with: "")
@@ -476,22 +590,36 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
             guard let self else { return }
             defer { self.focus() }
             guard response == .OK, let url = panel.url else { return }
-            do {
-                try self.load(from: url)
-            } catch {
+            // Read off the main thread; only putting the text in the view happens here.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let read = Swift.Result { try BufferStore.readTextFile(at: url) }
                 DispatchQueue.main.async {
-                    self.showAlert(message: "\(url.lastPathComponent) could not be opened",
-                                   info: error.localizedDescription)
+                    MainActor.assumeIsolated { [weak self] in
+                        guard let self else { return }
+                        switch read {
+                        case .success(let text):
+                            self.replaceBuffer(with: text)
+                        case .failure(let error):
+                            self.showAlert(message: "\(url.lastPathComponent) could not be opened",
+                                           info: error.localizedDescription)
+                        }
+                        self.focus()
+                    }
                 }
             }
         }
     }
 
-    /// Replaces the buffer with the contents of `url` as one undo step named Open.
+    /// Reads `url` and replaces the buffer with it, on the main thread. For the self-test.
     func load(from url: URL) throws {
-        let text = try BufferStore.readTextFile(at: url)
+        replaceBuffer(with: try BufferStore.readTextFile(at: url))
+    }
+
+    /// Replaces the buffer with `text` as one undo step named Open.
+    private func replaceBuffer(with text: String) {
         guard let textView else { return }
         let full = NSRange(location: 0, length: (textView.string as NSString).length)
+        limitUndoHistory(replacing: full.length)
         textView.breakUndoCoalescing()
         guard textView.shouldChangeText(in: full, replacementString: text) else { return }
         textView.replaceCharacters(in: full, with: text)
@@ -553,20 +681,29 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
             guard let self else { return }
             defer { self.focus() }
             guard response == .OK, let url = panel.url else { return }
-            do {
-                try self.export(to: url)
-            } catch {
-                // The panel is gone by now, so the alert can go on the window.
-                DispatchQueue.main.async {
-                    self.showAlert(message: "The file could not be saved", info: error.localizedDescription)
+            let text = textView.string
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    try Self.write(text, to: url)
+                } catch {
+                    let message = error.localizedDescription
+                    DispatchQueue.main.async {
+                        MainActor.assumeIsolated { [weak self] in
+                            self?.showAlert(message: "The file could not be saved", info: message)
+                        }
+                    }
                 }
             }
         }
     }
 
-    /// Writes the whole buffer to `url` as UTF-8, exactly as it is.
+    /// Writes the whole buffer to `url` as UTF-8, exactly as it is, on the calling thread.
     func export(to url: URL) throws {
-        try Data((textView?.string ?? "").utf8).write(to: url, options: .atomic)
+        try Self.write(textView?.string ?? "", to: url)
+    }
+
+    nonisolated static func write(_ text: String, to url: URL) throws {
+        try Data(text.utf8).write(to: url, options: .atomic)
     }
 
     static let markdownType: UTType =

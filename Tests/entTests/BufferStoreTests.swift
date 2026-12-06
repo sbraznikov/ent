@@ -70,7 +70,7 @@ import Testing
         let settings = store.loadSettings()
         #expect(settings.font == .mono)
         #expect(settings.cursor == 12)
-        #expect(settings.scroll == nil)
+        #expect(settings.scrollAnchor == nil)
         #expect(settings.textOptions == [.grammarChecking: true])
     }
 
@@ -80,7 +80,8 @@ import Testing
         settings.fontSize = 21
         settings.syntaxColoring = false
         settings.cursor = 128
-        settings.scroll = 412.5
+        settings.scrollAnchor = 4120
+        settings.scrollOffset = 12.5
         settings.textOptions = [.continuousSpellChecking: false, .quoteSubstitution: true]
         try store.save(settings: settings)
         #expect(store.loadSettings() == settings)

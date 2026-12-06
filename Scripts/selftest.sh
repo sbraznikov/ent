@@ -78,10 +78,19 @@ show broken
 ls "$DATA" | grep -q '^buffer.md.broken-'; expect "unreadable buffer kept as buffer.md.broken-*" $?
 
 # 5. Long buffer: scroll restore and typing speed.
-python3 -I -c 'import sys; open(sys.argv[1],"w").write("\n".join(f"line {i} with some words to wrap and check" for i in range(5000)))' "$DATA/buffer.md"
-echo '{"font":"system","cursor":100,"scroll":20000}' > "$DATA/settings.json"
+# The scroll anchor is the start of line 2500.
+python3 -I -c '
+import sys, json
+lines = [f"line {i} with some words to wrap and check" for i in range(5000)]
+open(sys.argv[1], "w").write("\n".join(lines))
+anchor = sum(len(line) + 1 for line in lines[:2500])
+json.dump({"font": "system", "cursor": 100, "scrollAnchor": anchor, "scrollOffset": 0}, open(sys.argv[2], "w"))
+' "$DATA/buffer.md" "$DATA/settings.json"
 run_phase scroll wait
 show scroll
+echo "== files after scroll"
+python3 -I -c 'import sys, json; s = json.load(open(sys.argv[1])); sys.exit(0 if s.get("scrollAnchor", 0) > 200000 else 1)' "$DATA/settings.json"
+expect "scroll position saved as a text anchor near the end" $?
 
 # 6. Opening a file and the default window size.
 printf 'old buffer' > "$DATA/buffer.md"

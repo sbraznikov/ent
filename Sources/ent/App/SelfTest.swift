@@ -1,9 +1,10 @@
-#if DEBUG
+#if SELFTEST
 import AppKit
 
-/// Debug-only checks that drive the running app from inside: real key events, real menu
-/// shortcuts, real files. Started by `Scripts/selftest.sh`, which points the app at a
-/// throwaway data folder with ENT_DATA_DIR. Never compiled into Release.
+/// Checks that drive the running app from inside: real key events, real menu shortcuts, real
+/// files. Started by `Scripts/selftest.sh` (Debug) and `Scripts/profile.sh` (an optimised copy),
+/// which point the app at a throwaway data folder with ENT_DATA_DIR. Compiled only with the
+/// SELFTEST condition, never into Release.
 ///
 ///     ent -EntSelfTest <phase> -EntSelfTestReport <path>
 @MainActor
@@ -143,6 +144,10 @@ final class SelfTest: NSObject {
         note("active: \(NSApp.isActive), key window is ours: \(NSApp.keyWindow === window)")
         if phase == "undo" {
             startUndoPhase()
+            return
+        }
+        if phase == "profile" {
+            startProfile()
             return
         }
         switch phase {
@@ -330,6 +335,7 @@ final class SelfTest: NSObject {
     // MARK: Undo, one step per main loop pass
 
     private var steps: [() -> Void] = []
+    private var bigText = ""
 
     private func startUndoPhase() {
         var full = ""
@@ -367,6 +373,29 @@ final class SelfTest: NSObject {
                 controller.undo()
                 check("Undo from the … menu brings it back", text == full, text.debugDescription)
                 check("focus stays in the text", window.firstResponder === textView)
+            },
+            // Undo budget: an Open or Clear replacing more than 10 MB keeps only itself.
+            { [self] in
+                let big = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ENT_DATA_DIR"]!).appending(path: "huge.md")
+                try? Data(String(repeating: "Большой текст, big text, großer Text.\n", count: 160_000).utf8).write(to: big)
+                try? controller.load(from: big)
+                note(String(format: "big file: %.1f MB in memory as UTF-16", Double((text as NSString).length * 2) / 1_048_576))
+                check("small Open keeps the history", textView.undoManager?.canUndo == true)
+            },
+            { [self] in type(" typed") },
+            { [self] in
+                bigText = text
+                press("\u{7F}", code: 51, modifiers: [.command, .shift])
+                check("large Clear clears", text.isEmpty)
+            },
+            { [self] in
+                press("z", code: 6, modifiers: .command)
+                check("large Clear is still undoable", text == bigText, "\((text as NSString).length) characters")
+            },
+            { [self] in
+                check("history before a large Clear is dropped", textView.undoManager?.canUndo == false)
+                press("z", code: 6, modifiers: [.command, .shift])
+                check("and Redo still works", text.isEmpty)
             },
         ]
         perform(#selector(nextStep), with: nil, afterDelay: 0.2)
@@ -457,6 +486,7 @@ final class SelfTest: NSObject {
         check("binary file is refused", (try? controller.load(from: binary)) == nil)
         check("buffer untouched after a refused file", text == before)
 
+        measureUndoMemory(folder: folder)
         checkColoring()
 
         // Window → Default Window Size: 90 columns × 40 lines of JetBrains Mono.
@@ -526,6 +556,72 @@ final class SelfTest: NSObject {
         textView.string = ""
     }
 
+    /// Memory kept by the undo history when large files are opened and cleared again and again.
+    /// Reported, not judged: it shows what an undo budget would have to deal with.
+    private func measureUndoMemory(folder: URL) {
+        let file = folder.appending(path: "big.md")
+        let line = "Строка с текстом, Grüße, and some English words to fill it up.\n"
+        try? Data(String(repeating: line, count: 100_000).utf8).write(to: file)  // 7.4 MB, 12 MB in memory
+        // Saving a large buffer: the main thread only hands over a snapshot.
+        try? controller.load(from: file)
+        let started = Date()
+        controller.flush()
+        let mainThread = Date().timeIntervalSince(started)
+        check("saving 7.4 MB takes the main thread under 20 ms", mainThread < 0.02, String(format: "%.1f ms", mainThread * 1000))
+        controller.flush(waitForDisk: true)
+        let saved = (try? Data(contentsOf: folder.appending(path: "buffer.md"))) ?? Data()
+        check("the background write is complete after waiting", saved == Data(text.utf8), "\(saved.count) bytes")
+
+        // Live heap bytes show what the history keeps; the footprint keeps freed pages too.
+        // Each step in its own autorelease pool, as the event loop would drain it.
+        func rounds() -> Double {
+            autoreleasepool {
+                textView.undoManager?.removeAllActions()
+                textView.string = ""
+            }
+            wait(0.3)
+            let before = Self.heapMB()
+            for _ in 0..<5 {
+                autoreleasepool { try? controller.load(from: file) }
+                autoreleasepool { controller.clear() }
+                postTick()
+                autoreleasepool { wait(0.1) }
+            }
+            controller.highlighterFinish()
+            wait(0.3)
+            return Self.heapMB() - before
+        }
+        EntController.undoBudget = false
+        let without = rounds()
+        EntController.undoBudget = true
+        let with = rounds()
+        note(String(format: "undo memory, 5 × (Open 7.4 MB + Clear), live heap kept: +%.0f MB without the budget, +%.0f MB with it",
+                    without, with))
+        check("undo budget keeps one large text, not five", with < 25 && with < without / 2,
+              String(format: "+%.0f MB vs +%.0f MB", with, without))
+        textView.undoManager?.removeAllActions()
+        textView.string = ""
+        wait(0.3)
+        note(String(format: "live heap after clearing the history: %.0f MB", Self.heapMB()))
+    }
+
+    static func heapMB() -> Double {
+        var stats = malloc_statistics_t()
+        malloc_zone_statistics(nil, &stats)
+        return Double(stats.size_in_use) / 1_048_576
+    }
+
+    static func footprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : -1
+    }
+
     /// Basic Markdown colouring, with system colours only.
     private func checkColoring() {
         let sample = [
@@ -589,11 +685,34 @@ final class SelfTest: NSObject {
         check("Syntax Coloring turns it back on", controller.syntaxColoring && traits("Heading").contains(.bold))
     }
 
-    /// Expects a 5000-line buffer and a saved scroll offset of 20000.
+    /// Expects a 5000-line buffer and a scroll anchor at the start of line 2500.
     private func scrollPhase() {
+        let layout = textView.textLayoutManager!
+        let content = layout.textContentManager!
         let clip = textView.enclosingScrollView!.contentView
-        check("scroll position restored", abs(clip.bounds.origin.y - 20000) < 2, "\(clip.bounds.origin.y)")
+        func firstVisibleLine() -> String {
+            // 1 pt below the edge: exactly at it, the fragment above counts too.
+            let top = clip.bounds.minY + EntController.topInset - textView.textContainerOrigin.y + 1
+            guard let fragment = layout.textLayoutFragment(for: CGPoint(x: 0, y: max(top, 0))) else { return "none" }
+            let start = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+            let line = (text as NSString).paragraphRange(for: NSRange(location: start, length: 0))
+            return (text as NSString).substring(with: line).trimmingCharacters(in: .newlines)
+        }
+        let visible = firstVisibleLine()
+        check("scroll anchor restored: line 2500 at the top", visible.hasPrefix("line 2500 "), visible)
+        // Far from both the cursor (line 2) and the viewport (line 2500): not laid out yet.
+        let middle = (text as NSString).range(of: "line 1200 ").location
+        if let location = content.location(content.documentRange.location, offsetBy: middle) {
+            var state = -1
+            layout.enumerateTextLayoutFragments(from: location, options: []) { fragment in
+                state = Int(fragment.state.rawValue)
+                return false
+            }
+            check("restoring the scroll does not lay out the whole buffer", state != Int(NSTextLayoutFragment.State.layoutAvailable.rawValue),
+                  "state of line 1200: \(state)")
+        }
         check("cursor restored in long buffer", textView.selectedRange().location == 100, "\(textView.selectedRange())")
+
         textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
         let start = Date()
         typeFast("typing at the end of a long buffer")
@@ -603,7 +722,207 @@ final class SelfTest: NSObject {
         let caret = textView.convert(window.convertFromScreen(screenRect), from: nil)
         check("cursor scrolled into view", textView.visibleRect.insetBy(dx: -1, dy: -1).intersects(caret.insetBy(dx: 0, dy: -1)),
               "caret \(caret), visible \(textView.visibleRect)")
+
+        // A line of unmatched backticks stalled the old highlighter for seconds.
+        let end = (text as NSString).length
+        let pathological = "\nx" + String(repeating: "`", count: 20_000)
+        let started = Date()
+        textView.insertText(pathological, replacementRange: NSRange(location: end, length: 0))
+        typeFast("`")
+        let took = Date().timeIntervalSince(started)
+        check("20 000 unmatched backticks stay fast", took < 0.5, String(format: "%.0f ms", took * 1000))
+        textView.insertText("\nend", replacementRange: NSRange(location: (text as NSString).length, length: 0))
         wait(0.6)
+    }
+
+    // MARK: Profile (Scripts/profile.sh, optimised build)
+
+    /// Expects a large Markdown buffer (200 000 lines). Measures what one action costs: typing
+    /// latency, launch, memory over Open → Clear → Undo, CPU idle and while scrolling, autosave.
+    private func startProfile() {
+        // Launch: from the process start to the first moment the window takes typing.
+        if let ready = EntController.firstInteractiveAt {
+            note(String(format: "launch to first input with %d lines: %.0f ms", text.components(separatedBy: "\n").count,
+                        ready.timeIntervalSince(Self.processStart) * 1000))
+        }
+        let queuedAtStart = controller.hasQueuedHighlighting
+        let started = Date()
+        while controller.hasQueuedHighlighting, Date().timeIntervalSince(started) < 120 { wait(0.05) }
+        note(String(format: "highlighting of the whole buffer finished in the background after %.1f s (queued at first input: %@)",
+                    Date().timeIntervalSince(Self.processStart), queuedAtStart ? "yes" : "no"))
+        note(String(format: "memory after launch and highlighting: footprint %.0f MB, peak %.0f MB, live heap %.0f MB",
+                    Self.footprintMB(), Self.peakFootprintMB(), Self.heapMB()))
+
+        let big = text
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ENT_DATA_DIR"]!)
+        let bigFile = folder.appending(path: "big-copy.md")
+        try? Data(big.utf8).write(to: bigFile)
+
+        // Typing latency: key down to drawn, per key.
+        latency("end of 200 000 lines", at: (text as NSString).length, typing: "hello world ")
+        note(String(format: "live heap after typing at the end: %.0f MB", Self.heapMB()))
+        latency("middle of 200 000 lines", at: (text as NSString).length / 2, typing: "hello world ")
+        note(String(format: "live heap after typing in the middle: %.0f MB", Self.heapMB()))
+        let longLine = "\n" + String(repeating: "a long paragraph with **bold** and `code` ", count: 250) + "\n"
+        textView.insertText(longLine, replacementRange: NSRange(location: (text as NSString).length, length: 0))
+        latency("inside a 10 000-character paragraph", at: (text as NSString).length - 2_000, typing: "hello world ")
+        latency("Markdown-heavy typing", at: (text as NSString).length, typing: "**b** `c` *i* _u_ ")
+        note(String(format: "memory after the typing tests: footprint %.0f MB, live heap %.0f MB", Self.footprintMB(), Self.heapMB()))
+
+        // Autosave: what the main thread pays per save of the large buffer.
+        var pauses: [Double] = []
+        var nextKey: [Double] = []
+        var plainKey: [Double] = []
+        var allocated: [Double] = []
+        for _ in 0..<20 {
+            autoreleasepool {
+                type("x")
+                let heapBefore = Self.heapMB()
+                let start = Date()
+                controller.flush()
+                pauses.append(Date().timeIntervalSince(start))
+                allocated.append(Self.heapMB() - heapBefore)
+                // The next keystroke, while the writer is still writing.
+                let key = Date()
+                window.sendEvent(event("y", code: 0))
+                nextKey.append(Date().timeIntervalSince(key))
+            }
+            wait(0.3)
+            // The same keystroke with no save around it, for comparison.
+            autoreleasepool {
+                let key = Date()
+                window.sendEvent(event("z", code: 0))
+                plainKey.append(Date().timeIntervalSince(key))
+            }
+            wait(0.05)
+        }
+        controller.flush(waitForDisk: true)
+        note(String(format: "autosave of %.1f MB, main thread: p50 %.2f ms, max %.2f ms, snapshot %.0f MB; keystroke right after: p50 %.2f ms, without a save: p50 %.2f ms",
+                    Double(big.utf8.count) / 1_048_576, percentile(pauses, 0.5) * 1000, (pauses.max() ?? 0) * 1000,
+                    percentile(allocated, 0.5), percentile(nextKey, 0.5) * 1000, percentile(plainKey, 0.5) * 1000))
+        note(String(format: "memory after the autosave tests: footprint %.0f MB, live heap %.0f MB", Self.footprintMB(), Self.heapMB()))
+
+        note(String(format: "memory after typing: footprint %.0f MB, peak %.0f MB", Self.footprintMB(), Self.peakFootprintMB()))
+
+        // CPU idle and while scrolling.
+        wait(1)
+        let idle = cpuPercent { wait(3) }
+        note(String(format: "CPU at rest: %.1f %%", idle))
+        let clip = textView.enclosingScrollView!.contentView
+        func scroll(_ name: String, from top: CGFloat) {
+            clip.scroll(to: NSPoint(x: 0, y: top))
+            textView.enclosingScrollView!.reflectScrolledClipView(clip)
+            wait(0.5)
+            var frames: [Double] = []
+            let scrolling = cpuPercent {
+                let end = Date().addingTimeInterval(3)
+                var y = clip.bounds.minY
+                while Date() < end {
+                    let start = Date()
+                    y += 40
+                    clip.scroll(to: NSPoint(x: 0, y: y))
+                    textView.enclosingScrollView!.reflectScrolledClipView(clip)
+                    window.displayIfNeeded()
+                    frames.append(Date().timeIntervalSince(start))
+                    wait(0.016)
+                }
+            }
+            let slow = frames.enumerated().filter { $0.element > 0.05 }.map { String(format: "#%d %.0f ms", $0.offset, $0.element * 1000) }
+            note(String(format: "scrolling, %@: CPU %.0f %%, frame p50 %.1f ms, p99 %.1f ms, max %.1f ms; slow frames: %@",
+                        name, scrolling, percentile(frames, 0.5) * 1000, percentile(frames, 0.99) * 1000,
+                        (frames.max() ?? 0) * 1000, slow.prefix(8).joined(separator: ", ")))
+        }
+        scroll("spelling on, from the top", from: -EntController.topInset)
+        scroll("spelling on, same text again", from: -EntController.topInset)
+        textView.isContinuousSpellCheckingEnabled = false
+        scroll("spelling off, further down", from: 200_000)
+        textView.isContinuousSpellCheckingEnabled = true
+        note(String(format: "memory after scrolling: footprint %.0f MB, peak %.0f MB", Self.footprintMB(), Self.peakFootprintMB()))
+
+        // Memory over Open → Clear → Undo with a 9 MB file, each step in its own pass of the loop.
+        var heap: [String] = []
+        let peakBefore = Self.peakFootprintMB()
+        steps = [
+            { [self] in autoreleasepool { textView.undoManager?.removeAllActions(); textView.string = "" } },
+            { heap.append(String(format: "empty %.0f", Self.heapMB())) },
+            { [self] in autoreleasepool { try? controller.load(from: bigFile) } },
+            { heap.append(String(format: "Open %.0f", Self.heapMB())) },
+            { [self] in autoreleasepool { controller.clear() } },
+            { heap.append(String(format: "Clear %.0f", Self.heapMB())) },
+            { [self] in autoreleasepool { controller.undo() } },
+            { [self] in
+                heap.append(String(format: "Undo %.0f", Self.heapMB()))
+                note("Open → Clear → Undo of 9 MB, live heap in MB: " + heap.joined(separator: ", ")
+                     + String(format: "; peak footprint %.0f MB (before %.0f MB)", Self.peakFootprintMB(), peakBefore))
+                check("Undo brings the 9 MB text back", text == big)
+                textView.string = ""
+                controller.flush(waitForDisk: true)
+            },
+        ]
+        perform(#selector(nextStep), with: nil, afterDelay: 0.2)
+    }
+
+    /// Key down to drawn, for each character of `typing` at `location`, repeated to 300 keys.
+    private func latency(_ name: String, at location: Int, typing: String) {
+        textView.setSelectedRange(NSRange(location: location, length: 0))
+        wait(0.3)
+        var times: [Double] = []
+        let keys = Array(String(repeating: typing, count: 300 / typing.count + 1)).prefix(300)
+        for character in keys {
+            // One autorelease pool per key, as the event loop drains one per event.
+            autoreleasepool {
+                let s = String(character)
+                let start = Date()
+                window.sendEvent(event(s, code: 0))
+                window.sendEvent(event(s, code: 0, type: .keyUp))
+                window.displayIfNeeded()
+                times.append(Date().timeIntervalSince(start))
+                // Let timers, spelling and queued highlighting run between keys, as between real keys.
+                RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.004))
+            }
+        }
+        note(String(format: "typing latency, %@: p50 %.2f ms, p95 %.2f ms, p99 %.2f ms, max %.2f ms",
+                    name, percentile(times, 0.5) * 1000, percentile(times, 0.95) * 1000,
+                    percentile(times, 0.99) * 1000, (times.max() ?? 0) * 1000))
+    }
+
+    private func percentile(_ values: [Double], _ p: Double) -> Double {
+        guard !values.isEmpty else { return 0 }
+        let sorted = values.sorted()
+        return sorted[min(Int((Double(sorted.count - 1) * p).rounded()), sorted.count - 1)]
+    }
+
+    /// CPU time of the process over the wall time of `body`, in percent of one core.
+    private func cpuPercent(_ body: () -> Void) -> Double {
+        func cpu() -> Double {
+            var usage = rusage()
+            getrusage(RUSAGE_SELF, &usage)
+            return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec)
+                + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1_000_000
+        }
+        let start = Date(), cpuStart = cpu()
+        body()
+        return (cpu() - cpuStart) / Date().timeIntervalSince(start) * 100
+    }
+
+    static var processStart: Date {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.size
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        sysctl(&mib, 4, &info, &size, nil, 0)
+        let start = info.kp_proc.p_un.__p_starttime
+        return Date(timeIntervalSince1970: Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000)
+    }
+
+    static func peakFootprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? Double(info.ledger_phys_footprint_peak) / 1_048_576 : -1
     }
 
     // MARK: Pieces

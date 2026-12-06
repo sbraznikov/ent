@@ -3,9 +3,18 @@ import AppKit
 /// Colours the buffer: basic Markdown and clickable links. Only attributes change, never the
 /// characters, so the buffer stays plain Markdown. Every colour is a system colour.
 ///
-/// Work is done per paragraph (line). Fenced code blocks span lines, so each line carries the
-/// fence state it starts in (`fenceKey`); after an edit, restyling goes on past the edited lines
-/// only while that stored state is out of date.
+/// Parsing and styling are separate. `MarkdownParser` turns a line into style runs; they are
+/// stored in the text as `styleKey`, a small integer per run, with no copy of the text. Fonts
+/// and colours are applied from those runs, so a change of font, size or colouring re-applies
+/// the stored runs and never parses again.
+///
+/// Code blocks span lines; `FenceIndex` gives the state at any line start, so any line can be
+/// styled on its own, in any order. Attributes are never read back while the storage processes
+/// an edit: that makes NSTextStorage fix attributes across the whole buffer, milliseconds a time.
+///
+/// Small buffers (up to `syncLimit` characters) are styled at once. In larger ones, edited
+/// lines are styled at once, and other work (a newly loaded file, the lines below a new fence,
+/// a font change) is queued and done in slices of `sliceBudget`, visible text first.
 nonisolated final class Highlighter: NSObject, NSTextStorageDelegate {
     struct Fonts {
         var regular: NSFont
@@ -13,26 +22,47 @@ nonisolated final class Highlighter: NSObject, NSTextStorageDelegate {
         var paragraphStyle: NSParagraphStyle
     }
 
-    var fonts: Fonts
+    var fonts: Fonts {
+        didSet { resolved = ResolvedFonts(fonts); attributeCache = [:] }
+    }
     /// Off: links still work and code blocks keep their state, but everything looks like plain text.
-    var coloring = true
+    var coloring = true {
+        didSet { attributeCache = [:] }
+    }
+    /// The characters on screen, so queued work starts there. Set by the owner of the text view.
+    var visibleRange: (() -> NSRange?)?
 
-    /// Whether the line starts inside a fenced code block.
-    static let fenceKey = NSAttributedString.Key("entFenceState")
+    /// The `MarkdownStyle` of a run, as its raw value.
+    static let styleKey = NSAttributedString.Key("entMarkdownStyle")
 
+    /// Buffers up to this many characters are styled at once; so are edited lines up to it.
+    static let syncLimit = 30_000
+    /// Time for queued work in one pass of the run loop.
+    static let sliceBudget: CFTimeInterval = 0.008
+    /// Text around the visible part that counts as visible: a little scrolling finds it styled.
+    static let visibleMargin = 8_000
+
+    private var fences = FenceIndex()
+    private weak var storage: NSTextStorage?
+    /// Characters still to be parsed, and characters parsed but not yet re-applied after a change
+    /// of font or colouring.
+    private var toParse = IndexSet()
+    private var toApply = IndexSet()
+    private var sliceScheduled = false
+
+    private var resolved: ResolvedFonts
+    /// Attributes per style for the current fonts and colouring, built once.
+    private var attributeCache: [UInt16: [NSAttributedString.Key: Any]] = [:]
     private let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-    private let fence = try! NSRegularExpression(pattern: #"^ {0,3}(```|~~~)"#, options: .anchorsMatchLines)
-    private let heading = try! NSRegularExpression(pattern: #"^ {0,3}(#{1,6})(?=[ \t]|$)"#)
-    private let quote = try! NSRegularExpression(pattern: #"^ {0,3}(>)"#)
-    private let listItem = try! NSRegularExpression(pattern: #"^[ \t]*([-*+]|\d{1,9}[.)])[ \t]+(\[[ xX]\](?=[ \t]|$))?"#)
-    private let codeSpan = try! NSRegularExpression(pattern: #"(`+)(?!`)(.+?)(?<!`)\1(?!`)"#)
-    private let strong = try! NSRegularExpression(pattern: #"(\*\*|__)(?=\S)(.+?)(?<=\S)\1"#)
-    private let emphasis = try! NSRegularExpression(
-        pattern: #"(?<![*\w])(\*)(?=[^\s*])([^*\n]+?)(?<=[^\s*])\*(?![*\w])|(?<![_\w])(_)(?=[^\s_])([^_\n]+?)(?<=[^\s_])_(?![_\w])"#)
 
     init(fonts: Fonts) {
         self.fonts = fonts
+        resolved = ResolvedFonts(fonts)
     }
+
+    var hasQueuedWork: Bool { !toParse.isEmpty || !toApply.isEmpty }
+
+    // MARK: - Edits
 
     func textStorage(
         _ textStorage: NSTextStorage,
@@ -41,158 +71,231 @@ nonisolated final class Highlighter: NSObject, NSTextStorageDelegate {
         changeInLength delta: Int
     ) {
         guard editedMask.contains(.editedCharacters) else { return }
-        restyle(textStorage, around: editedRange)
+        storage = textStorage
+        let string: NSString = textStorage.mutableString
+        let lines = string.paragraphRange(for: editedRange)
+        let flipped = fences.replace(lines: lines, delta: delta, fences: FenceIndex.fences(in: lines, of: string))
+
+        // Queued work moves with the text; the edited lines are new.
+        let oldEnd = NSMaxRange(lines) - delta
+        toParse = Self.moved(toParse, lines: lines, oldEnd: oldEnd, delta: delta)
+        toApply = Self.moved(toApply, lines: lines, oldEnd: oldEnd, delta: delta)
+
+        if lines.length <= Self.syncLimit {
+            parse(lines, in: textStorage)
+        } else {
+            toParse.insert(integersIn: lines.location..<NSMaxRange(lines))
+        }
+        if flipped, NSMaxRange(lines) < string.length {
+            // A fence came or went: every line below changes between code and text.
+            toParse.insert(integersIn: NSMaxRange(lines)..<string.length)
+        }
+        guard hasQueuedWork else { return }
+        if string.length <= Self.syncLimit {
+            work(until: nil)
+        } else {
+            work(until: CFAbsoluteTimeGetCurrent() + Self.sliceBudget)
+            scheduleSlice()
+        }
     }
 
-    /// Styles the whole buffer, after a change of font, size or colouring.
-    func restyleAll(_ storage: NSTextStorage) {
+    private static func moved(_ queue: IndexSet, lines: NSRange, oldEnd: Int, delta: Int) -> IndexSet {
+        guard !queue.isEmpty else { return queue }
+        var queue = queue
+        if oldEnd > lines.location { queue.remove(integersIn: lines.location..<oldEnd) }
+        queue.shift(startingAt: oldEnd, by: delta)
+        return queue
+    }
+
+    /// Re-applies the stored styles with the current fonts and colouring. Nothing is parsed.
+    func reapplyAll(_ storage: NSTextStorage) {
+        self.storage = storage
+        guard storage.length > 0 else { return }
+        toApply = IndexSet(integersIn: 0..<storage.length).subtracting(toParse)
         storage.beginEditing()
-        defer { storage.endEditing() }
-        let string = storage.string as NSString
-        var location = 0
-        var inFence = false
-        while location < string.length {
-            let line = string.paragraphRange(for: NSRange(location: location, length: 0))
-            inFence = style(line: line, of: string, in: storage, inFence: inFence)
-            location = NSMaxRange(line)
+        work(until: storage.length <= Self.syncLimit ? nil : CFAbsoluteTimeGetCurrent() + Self.sliceBudget)
+        storage.endEditing()
+        scheduleSlice()
+    }
+
+    /// Finishes all queued work now. For the self-test and measurements.
+    func finishQueuedWork() {
+        guard let storage, hasQueuedWork else { return }
+        storage.beginEditing()
+        work(until: nil)
+        storage.endEditing()
+    }
+
+    // MARK: - Queued work
+
+    private func scheduleSlice() {
+        guard hasQueuedWork, !sliceScheduled else { return }
+        sliceScheduled = true
+        perform(#selector(slice), with: nil, afterDelay: 0)
+    }
+
+    @objc private func slice() {
+        sliceScheduled = false
+        guard let storage, hasQueuedWork else { return }
+        storage.beginEditing()
+        work(until: CFAbsoluteTimeGetCurrent() + Self.sliceBudget)
+        storage.endEditing()
+        scheduleSlice()
+    }
+
+    /// Does queued work, visible text first, until the deadline or until nothing is left.
+    private func work(until deadline: CFAbsoluteTime?) {
+        guard let storage else { return }
+        let string: NSString = storage.mutableString
+        let length = string.length
+        // Work queued past the end of the text has nothing left to do.
+        toParse.remove(integersIn: length..<Int.max)
+        toApply.remove(integersIn: length..<Int.max)
+        let visible = visibleRange?().map { range -> Range<Int> in
+            let start = max(range.location - Self.visibleMargin, 0)
+            return start..<min(NSMaxRange(range) + Self.visibleMargin, length)
+        }
+        func next(in queue: IndexSet) -> Int? {
+            if let visible, let first = queue.integerGreaterThanOrEqualTo(visible.lowerBound), first < visible.upperBound {
+                return first
+            }
+            return queue.first
+        }
+        func timeLeft() -> Bool { deadline.map { CFAbsoluteTimeGetCurrent() < $0 } ?? true }
+
+        while timeLeft(), let start = next(in: toParse) {
+            var line = string.paragraphRange(for: NSRange(location: start, length: 0))
+            // Consecutive queued lines, while there is time.
+            while true {
+                parse(line, in: storage)
+                let end = NSMaxRange(line)
+                guard end < length, toParse.contains(end), timeLeft() else { break }
+                line = string.paragraphRange(for: NSRange(location: end, length: 0))
+            }
+        }
+        while timeLeft(), let start = next(in: toApply) {
+            let end = toApply.rangeView.first { $0.contains(start) }?.upperBound ?? start + 1
+            var reached = end
+            storage.enumerateAttribute(Self.styleKey, in: NSRange(location: start, length: end - start)) { value, range, stop in
+                let style = MarkdownStyle(rawValue: UInt16(truncatingIfNeeded: (value as? Int) ?? 0))
+                reapply(style, to: range, in: storage)
+                if !timeLeft() {
+                    reached = NSMaxRange(range)
+                    stop.pointee = true
+                }
+            }
+            toApply.remove(integersIn: start..<reached)
         }
     }
 
-    private func restyle(_ storage: NSTextStorage, around editedRange: NSRange) {
-        let string = storage.string as NSString
-        let range = string.paragraphRange(for: editedRange)
-        var inFence = fenceState(at: range.location, in: string)
+    // MARK: - Lines
+
+    /// Parses and styles the whole lines in `range`.
+    private func parse(_ range: NSRange, in storage: NSTextStorage) {
+        let string: NSString = storage.mutableString
         var location = range.location
-        // The edited lines.
-        while location < NSMaxRange(range) {
+        var inFence = fences.isInFence(lineAt: location)
+        while location < NSMaxRange(range), location < string.length {
             let line = string.paragraphRange(for: NSRange(location: location, length: 0))
             inFence = style(line: line, of: string, in: storage, inFence: inFence)
-            location = NSMaxRange(line)
-        }
-        // Lines after them, while an opened or closed fence changes what they are.
-        while location < string.length {
-            let stored = storage.attribute(Self.fenceKey, at: location, effectiveRange: nil) as? Bool
-            if stored == inFence { break }
-            let line = string.paragraphRange(for: NSRange(location: location, length: 0))
-            inFence = style(line: line, of: string, in: storage, inFence: inFence)
+            let done = line.location..<NSMaxRange(line)
+            if !toParse.isEmpty { toParse.remove(integersIn: done) }
+            if !toApply.isEmpty { toApply.remove(integersIn: done) }
             location = NSMaxRange(line)
         }
     }
 
-    /// Inside a code block at `location`: an odd number of fence lines before it.
-    private func fenceState(at location: Int, in string: NSString) -> Bool {
-        guard location > 0 else { return false }
-        let before = NSRange(location: 0, length: location)
-        // Most buffers have no code blocks; skip the line scan for them.
-        guard string.range(of: "```", range: before).location != NSNotFound
-                || string.range(of: "~~~", range: before).location != NSNotFound else { return false }
-        return fence.numberOfMatches(in: string as String, range: before) % 2 == 1
-    }
-
-    // MARK: - One line
-
-    /// Styles one line and returns the fence state for the next one.
+    /// Styles one line and returns the fence state for the next one. Each run of the line is set
+    /// once with all of its attributes, rather than resetting the line and adding to it.
     private func style(line: NSRange, of string: NSString, in storage: NSTextStorage, inFence: Bool) -> Bool {
         guard line.length > 0 else { return inFence }
         let text = string.substring(with: line)
-        let local = NSRange(location: 0, length: (text as NSString).length)
-        func global(_ range: NSRange) -> NSRange { NSRange(location: line.location + range.location, length: range.length) }
+        let parsed = MarkdownParser.parse(text, inFence: inFence)
 
-        storage.setAttributes([
-            .font: fonts.regular,
-            .foregroundColor: NSColor.labelColor,
-            .paragraphStyle: fonts.paragraphStyle,
-            Self.fenceKey: inFence,
-        ], range: line)
-        addLinks(in: text, at: line.location, to: storage)
-
-        let isFence = fence.firstMatch(in: text, range: local) != nil
-        if isFence || inFence {
-            if coloring {
-                storage.addAttributes([
-                    .font: fonts.code,
-                    .foregroundColor: isFence ? NSColor.tertiaryLabelColor : NSColor.secondaryLabelColor,
-                ], range: line)
-            }
-            return isFence ? !inFence : inFence
+        var cursor = 0
+        func set(_ style: MarkdownStyle, upTo end: Int) {
+            guard end > cursor else { return }
+            storage.setAttributes(attributes(for: style), range: NSRange(location: line.location + cursor, length: end - cursor))
+            cursor = end
         }
-        guard coloring else { return false }
+        for run in parsed.runs {
+            set([], upTo: run.range.location)
+            set(run.style, upTo: NSMaxRange(run.range))
+        }
+        set([], upTo: line.length)
 
-        var markers: [NSRange] = []
-
-        if let match = heading.firstMatch(in: text, range: local) {
-            add(trait: .bold, to: line, in: storage)
-            markers.append(match.range(at: 1))
-        } else if let match = quote.firstMatch(in: text, range: local) {
-            storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: line)
-            markers.append(match.range(at: 1))
-        } else if let match = listItem.firstMatch(in: text, range: local) {
-            storage.addAttribute(.foregroundColor, value: NSColor.controlAccentColor, range: global(match.range(at: 1)))
-            let box = match.range(at: 2)
-            if box.location != NSNotFound {
-                markers.append(box)
-                let mark = (text as NSString).substring(with: NSRange(location: box.location + 1, length: 1))
-                if mark != " " {
-                    let rest = NSRange(location: NSMaxRange(box), length: local.length - NSMaxRange(box))
-                    storage.addAttributes([
-                        .foregroundColor: NSColor.secondaryLabelColor,
-                        .strikethroughStyle: NSUnderlineStyle.single.rawValue,
-                    ], range: global(rest))
+        // The parser skips inline Markdown on very long lines; links are skipped there too.
+        if line.length <= MarkdownParser.inlineLimit, let detector {
+            detector.enumerateMatches(in: text, range: NSRange(location: 0, length: line.length)) { match, _, _ in
+                if let match, let url = match.url {
+                    storage.addAttribute(.link, value: url, range: NSRange(location: line.location + match.range.location, length: match.range.length))
                 }
             }
         }
-
-        // Code spans first: nothing inside them is Markdown.
-        var code: [NSRange] = []
-        for match in codeSpan.matches(in: text, range: local) {
-            code.append(match.range)
-            storage.addAttributes([
-                .font: fonts.code,
-                .foregroundColor: NSColor.systemPink,
-                .backgroundColor: NSColor.quaternarySystemFill,
-            ], range: global(match.range))
-        }
-        func outsideCode(_ range: NSRange) -> Bool {
-            !code.contains { NSIntersectionRange($0, range).length > 0 }
-        }
-
-        for match in strong.matches(in: text, range: local) where outsideCode(match.range) {
-            add(trait: .bold, to: global(match.range(at: 2)), in: storage)
-            let marker = match.range(at: 1)
-            markers.append(marker)
-            markers.append(NSRange(location: NSMaxRange(match.range) - marker.length, length: marker.length))
-        }
-        for match in emphasis.matches(in: text, range: local) where outsideCode(match.range) {
-            let star = match.range(at: 2).location != NSNotFound
-            add(trait: .italic, to: global(match.range(at: star ? 2 : 4)), in: storage)
-            markers.append(NSRange(location: match.range.location, length: 1))
-            markers.append(NSRange(location: NSMaxRange(match.range) - 1, length: 1))
-        }
-
-        for marker in markers where marker.location != NSNotFound {
-            storage.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: global(marker))
-        }
-        return false
+        return parsed.endsInFence
     }
 
-    private func addLinks(in text: String, at offset: Int, to storage: NSTextStorage) {
-        guard let detector else { return }
-        detector.enumerateMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length)) { match, _, _ in
-            if let match, let url = match.url {
-                storage.addAttribute(.link, value: url, range: NSRange(location: offset + match.range.location, length: match.range.length))
+    // MARK: - Attributes
+
+    /// The four faces of the text font and the code font, resolved once per change of font.
+    private struct ResolvedFonts {
+        var regular, bold, italic, boldItalic, code: NSFont
+
+        init(_ fonts: Fonts) {
+            func variant(_ traits: NSFontDescriptor.SymbolicTraits) -> NSFont {
+                let base = fonts.regular.fontDescriptor
+                return NSFont(descriptor: base.withSymbolicTraits(base.symbolicTraits.union(traits)),
+                              size: fonts.regular.pointSize) ?? fonts.regular
             }
+            regular = fonts.regular
+            bold = variant(.bold)
+            italic = variant(.italic)
+            boldItalic = variant([.bold, .italic])
+            code = fonts.code
         }
     }
 
-    /// Adds bold or italic to whatever font each part of the range already has.
-    private func add(trait: NSFontDescriptor.SymbolicTraits, to range: NSRange, in storage: NSTextStorage) {
-        guard range.length > 0 else { return }
-        storage.enumerateAttribute(.font, in: range) { value, part, _ in
-            guard let font = value as? NSFont else { return }
-            let traits = font.fontDescriptor.symbolicTraits.union(trait)
-            if let changed = NSFont(descriptor: font.fontDescriptor.withSymbolicTraits(traits), size: font.pointSize) {
-                storage.addAttribute(.font, value: changed, range: part)
-            }
+    /// Everything a run of `style` carries, except links. Built once per style.
+    private func attributes(for style: MarkdownStyle) -> [NSAttributedString.Key: Any] {
+        if let cached = attributeCache[style.rawValue] { return cached }
+        let shown = coloring ? style : []
+        let font: NSFont
+        if shown.contains(.code) || shown.contains(.block) {
+            font = resolved.code
+        } else if shown.contains(.bold) {
+            font = shown.contains(.italic) ? resolved.boldItalic : resolved.bold
+        } else {
+            font = shown.contains(.italic) ? resolved.italic : resolved.regular
         }
+        let color: NSColor
+        if shown.contains(.marker) {
+            color = .tertiaryLabelColor
+        } else if shown.contains(.code) {
+            color = .systemPink
+        } else if shown.contains(.accent) {
+            color = .controlAccentColor
+        } else if shown.contains(.secondary) || shown.contains(.block) {
+            color = .secondaryLabelColor
+        } else {
+            color = .labelColor
+        }
+        var result: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: color,
+            .paragraphStyle: fonts.paragraphStyle,
+            Self.styleKey: Int(style.rawValue),
+        ]
+        if shown.contains(.strike) { result[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        if shown.contains(.code) { result[.backgroundColor] = NSColor.quaternarySystemFill }
+        attributeCache[style.rawValue] = result
+        return result
+    }
+
+    /// Re-applies a stored style. Adds rather than sets, so links stay.
+    private func reapply(_ style: MarkdownStyle, to range: NSRange, in storage: NSTextStorage) {
+        let attributes = attributes(for: style)
+        storage.addAttributes(attributes, range: range)
+        if attributes[.strikethroughStyle] == nil { storage.removeAttribute(.strikethroughStyle, range: range) }
+        if attributes[.backgroundColor] == nil { storage.removeAttribute(.backgroundColor, range: range) }
     }
 }
