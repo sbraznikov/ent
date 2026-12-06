@@ -9,6 +9,26 @@ final class EntTextView: NSTextView {
 
     static let deleteKeyCode: UInt16 = 51
 
+    /// Side margins when the text uses the full width of the view.
+    var sideInset: CGFloat = 18 { didSet { updateInset() } }
+    /// When set, the text keeps to a centred column this wide (used in full screen).
+    var maxTextWidth: CGFloat? { didSet { updateInset() } }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateInset()
+    }
+
+    private func updateInset() {
+        let padding = (textContainer?.lineFragmentPadding ?? 0) * 2
+        var side = sideInset
+        if let maxTextWidth {
+            side = max(sideInset, ((frame.width - maxTextWidth - padding) / 2).rounded(.down))
+        }
+        guard textContainerInset.width != side else { return }
+        textContainerInset = NSSize(width: side, height: textContainerInset.height)
+    }
+
     /// ⇧⌘⌫ is Clear. The menu item shows it, but menus store the Delete key as 0x08 while the
     /// key sends 0x7F, so it is caught here by key code before the menu bar is asked.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

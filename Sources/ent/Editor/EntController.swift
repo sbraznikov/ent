@@ -30,6 +30,8 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
     static let saveDelay: TimeInterval = 0.4
     static let topInset: CGFloat = 44
     static let textInset = NSSize(width: 18, height: 8)
+    /// The text column in full screen: the width of the chat column in T3 Code (46rem).
+    static let fullScreenTextWidth: CGFloat = 736
 
     init(store: BufferStore = BufferStore()) {
         self.store = store
@@ -67,6 +69,7 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         textView.textColor = .labelColor
         textView.insertionPointColor = .textInsertionPointColor
         textView.textContainerInset = Self.textInset
+        textView.sideInset = Self.textInset.width
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
@@ -124,6 +127,10 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(recordScroll),
             name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
+        for name in [NSWindow.willEnterFullScreenNotification, NSWindow.didEnterFullScreenNotification,
+                     NSWindow.willExitFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(fullScreenChanged(_:)), name: name, object: nil)
+        }
     }
 
     private var paragraphStyle: NSParagraphStyle { Self.paragraphStyle }
@@ -223,6 +230,20 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         window.setFrame(frame, display: true, animate: false)
     }
 
+    /// In full screen the text keeps to a centred column; in a window it uses the whole width.
+    @objc private func fullScreenChanged(_ notification: Notification) {
+        guard let textView, let window = textView.window, notification.object as? NSWindow === window else { return }
+        let entering = notification.name == NSWindow.willEnterFullScreenNotification
+            || notification.name == NSWindow.didEnterFullScreenNotification
+        updateTextColumn(fullScreen: entering)
+    }
+
+    func updateTextColumn(fullScreen: Bool? = nil) {
+        guard let textView else { return }
+        let isFullScreen = fullScreen ?? textView.window?.styleMask.contains(.fullScreen) ?? false
+        textView.maxTextWidth = isFullScreen ? Self.fullScreenTextWidth : nil
+    }
+
     /// Puts the cursor and the scroll position back where they were when the app closed.
     @objc private func restoreViewState() {
         guard !restored, let textView, let scrollView else { return }
@@ -243,6 +264,7 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         }
 
         restored = true
+        updateTextColumn()
         focus()
         reportBrokenBuffer()
     }

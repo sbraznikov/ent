@@ -29,6 +29,8 @@ choose Clear.
 - **Three fonts:** System, Serif (New York) and Mono
   ([JetBrains Mono](https://www.jetbrains.com/lp/mono/), bundled under the SIL Open Font License).
   Font size from 9 to 48 pt with ⌘+ / ⌘- / ⌘0.
+- **Centred column in full screen.** The text keeps to a 736 pt column in the middle of the
+  screen, as wide as the chat in T3 Code; in a window it uses the whole width.
 - **Opens at 90 columns × 40 lines** of the current font; Window → Default Window Size (⌥⌘0)
   returns to that size.
 - **Basic Markdown colouring.** Headings and `**bold**` in bold, `*italic*` in italics, list markers
@@ -125,7 +127,7 @@ folder (`ENT_DATA_DIR`, honoured only in Debug), so your real buffer is never to
 inside the app it presses keys, runs menu commands and checks the results: persistence across quit
 and relaunch, `kill -9` one second after typing, an unreadable buffer, spell checking in English,
 German and Russian, Emacs-style keys, Clear and Undo, the save and open panels, opening files,
-fonts and font sizes, Markdown colouring, the 90 × 40 window, links, plain-text paste and a 5000-line buffer.
+fonts and font sizes, Markdown colouring, the 90 × 40 window, the full-screen column, links, plain-text paste and a 5000-line buffer.
 
 It cannot confirm the out-of-process save and open panels, open the Share menu or judge how the window
 looks; those need a person.

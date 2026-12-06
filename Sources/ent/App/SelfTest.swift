@@ -486,6 +486,33 @@ final class SelfTest: NSObject {
         let fullyVisible = fragments.filter { $0.maxY <= visible + 0.5 }.count + 1
         check("40 lines are visible", fullyVisible >= 40 && fullyVisible <= 41, "\(fullyVisible) lines, height \(visible)")
         textView.string = ""
+
+        // Full screen: the text keeps to a centred column 736 pt wide, as the chat in T3 Code.
+        textView.string = String(repeating: "word ", count: 400)
+        window.toggleFullScreen(nil)
+        wait(2.5)
+        let fullScreen = window.styleMask.contains(.fullScreen)
+        note("full screen entered: \(fullScreen), window \(window.frame.size)")
+        if !fullScreen {
+            // Not active (launched from a background shell): check the layout part on its own.
+            textView.maxTextWidth = EntController.fullScreenTextWidth
+            textView.setFrameSize(NSSize(width: 1600, height: textView.frame.height))
+        }
+        let column = textView.textContainer!.size.width - 2 * textView.textContainer!.lineFragmentPadding
+        let left = textView.textContainerInset.width
+        let right = textView.frame.width - left - textView.textContainer!.size.width
+        check("full screen text column is 736 pt", abs(column - 736) <= 1, "\(column)")
+        check("full screen column is centred", abs(left - right) <= 1, "left \(left), right \(right)")
+        if fullScreen {
+            window.toggleFullScreen(nil)
+            wait(2.5)
+        } else {
+            textView.maxTextWidth = nil
+        }
+        controller.updateTextColumn()
+        check("window mode uses the full width again", textView.textContainerInset.width == EntController.textInset.width,
+              "\(textView.textContainerInset)")
+        textView.string = ""
     }
 
     /// Basic Markdown colouring, with system colours only.
