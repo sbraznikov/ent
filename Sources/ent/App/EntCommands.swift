@@ -56,6 +56,24 @@ struct EntCommands: Commands {
                 .keyboardShortcut("h", modifiers: [.command, .shift])
         }
 
+        CommandMenu("Markdown") {
+            Button("Bold") { controller.toggleBold() }
+                .keyboardShortcut("b", modifiers: .command)
+            Button("Code") { controller.toggleCode() }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+            Button("Link") { controller.insertLink() }
+                .keyboardShortcut("k", modifiers: .command)
+            Button("Toggle Task") { controller.toggleTask() }
+                .keyboardShortcut("t", modifiers: .command)
+            Divider()
+            Button("Sort Lines") { controller.run(.sort, named: "Sort Lines") }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+            Button("Remove Duplicate Lines") { controller.run(.removeDuplicates, named: "Remove Duplicate Lines") }
+                .keyboardShortcut("u", modifiers: [.command, .option])
+            Button("Trim Whitespace") { controller.run(.trimWhitespace, named: "Trim Whitespace") }
+                .keyboardShortcut("t", modifiers: [.command, .option])
+        }
+
         CommandGroup(after: .windowSize) {
             Button("Default Window Size") { controller.resizeWindowToDefault() }
                 .keyboardShortcut("0", modifiers: [.command, .option])

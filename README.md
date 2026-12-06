@@ -39,6 +39,12 @@ choose Clear.
   in the accent colour, `` `code` `` and fenced blocks in JetBrains Mono, quotes and done tasks
   (`- [x]`) greyed out, Markdown marks faint. The text itself stays plain Markdown: nothing is
   hidden or replaced. Format → Syntax Coloring (⇧⌘H) turns it off.
+- **Markdown typing.** Return continues a list or task list (next number, empty box); Return
+  in an empty item ends the list. Tab and ⇧Tab move list items one level in or out. The markup
+  always stays visible.
+- **Markdown menu.** Bold, code and link wrap the selection (and unwrap it again); ⌘K uses an
+  address on the clipboard as the target. Sort, Remove Duplicate Lines and Trim Whitespace work
+  on the selected lines, or on the whole buffer with nothing selected; each is one undo step.
 - **Clickable links** for web and mail addresses.
 - **System look:** light and dark mode, accent colour and contrast settings; every colour is a
   system colour.
@@ -58,6 +64,9 @@ The iPhone app's widget and its Insert Above / Below setting are not part of the
 | Font: System / Serif / Mono | ⌘1 / ⌘2 / ⌘3 |
 | Font size: bigger / smaller / default | ⌘+ / ⌘- / ⌘0 |
 | Syntax colouring on / off | ⇧⌘H |
+| Bold / inline code (a code block across lines) / link | ⌘B / ⇧⌘C / ⌘K |
+| Toggle task `- [ ]` ↔ `- [x]` on the current or selected lines | ⌘T |
+| Sort lines / remove duplicate lines / trim whitespace | ⌥⌘S / ⌥⌘U / ⌥⌘T |
 | Window to 90 × 40 | ⌥⌘0 |
 | Undo / Redo | ⌘Z / ⇧⌘Z |
 | Find / next / previous | ⌘F / ⌘G / ⇧⌘G |
@@ -130,6 +139,7 @@ A `buffer.md` that cannot be read is never overwritten: it is renamed to
 | `Sources/ent/Storage/BufferStore.swift` | Reads and writes the buffer and settings; no UI, unit-tested |
 | `Sources/ent/Storage/BufferWriter.swift` | Writes the buffer in the background, newest snapshot only |
 | `Sources/ent/Storage/MarkdownParser.swift` | Linear-time Markdown parsing of one line; unit-tested |
+| `Sources/ent/Storage/MarkdownEditing.swift` | List continuation, indentation, tasks, wrapping, line operations; unit-tested |
 | `Sources/ent/Storage/FenceIndex.swift` | Where code blocks start, updated edit by edit; unit-tested |
 | `Sources/ent/Editor/EntController.swift` | The text view, saving, every command, the "…" menu |
 | `Sources/ent/Editor/EntTextView.swift` | `NSTextView` subclass |

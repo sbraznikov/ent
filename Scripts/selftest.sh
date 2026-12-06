@@ -98,6 +98,12 @@ echo '{"font":"mono"}' > "$DATA/settings.json"
 run_phase open wait
 show open
 
+# 6b. Markdown editing.
+printf '' > "$DATA/buffer.md"
+echo '{"font":"mono"}' > "$DATA/settings.json"
+run_phase markdown wait
+show markdown
+
 # 7. The ent command. The launch goes through open directly, so the app gets the throwaway
 # data folder; later calls go through the script to the running copy.
 printf 'old buffer' > "$DATA/buffer.md"

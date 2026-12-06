@@ -120,6 +120,8 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
             self?.recordOption(option, value)
         }
         textView.onClear = { [weak self] in self?.clear() }
+        textView.onNewline = { [weak self] in self?.newline() ?? false }
+        textView.onTab = { [weak self] outdent in self?.tab(outdent: outdent) ?? false }
 
         textView.textStorage?.delegate = highlighter
         highlighter.visibleRange = { [weak self] in
@@ -418,16 +420,20 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
 
     /// Hands a snapshot of the buffer to the writer: a copy of its UTF-16, all the main thread
     /// does. Encoding and writing happen on the writer's queue.
+    /// The raw UTF-16 of `range`: a memory copy (about 4 ms for 25 MB), nothing shared with
+    /// the text storage, straight into uninitialised memory with no zero-filling first.
+    static func snapshot(of string: NSString, range: NSRange) -> [UInt16] {
+        [UInt16](unsafeUninitializedCapacity: range.length) { buffer, count in
+            if let base = buffer.baseAddress, range.length > 0 {
+                string.getCharacters(base, range: range)
+            }
+            count = range.length
+        }
+    }
+
     @objc private func saveBuffer() {
         guard revision != submittedRevision, let string = textView?.textStorage?.mutableString else { return }
-        let length = string.length
-        // Straight into uninitialised memory: no zero-filling first.
-        let units = [UInt16](unsafeUninitializedCapacity: length) { buffer, count in
-            if let base = buffer.baseAddress, length > 0 {
-                string.getCharacters(base, range: NSRange(location: 0, length: length))
-            }
-            count = length
-        }
+        let units = Self.snapshot(of: string, range: NSRange(location: 0, length: string.length))
         writer.submit(units, revision: revision)
         submittedRevision = revision
     }
@@ -542,6 +548,11 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
 
     var hasQueuedHighlighting: Bool { highlighter.hasQueuedWork }
 
+    /// What the main thread spent putting the last background line operation in.
+    static var lastLineOperationApply: TimeInterval = 0
+    static var lastLineOperationLength = 0
+    var isLineOperationRunning: Bool { lineOperationRunning }
+
     /// Finishes queued highlighting at once. For the self-test.
     func highlighterFinish() {
         highlighter.finishQueuedWork()
@@ -573,13 +584,7 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         let full = NSRange(location: 0, length: (textView.string as NSString).length)
         guard full.length > 0 else { NSSound.beep(); return }
         limitUndoHistory(replacing: full.length)
-        textView.breakUndoCoalescing()
-        guard textView.shouldChangeText(in: full, replacementString: "") else { return }
-        textView.replaceCharacters(in: full, with: "")
-        textView.didChangeText()
-        undoManager?.setActionName("Clear")
-        textView.breakUndoCoalescing()
-        refreshState()
+        replace(full, with: "", selection: NSRange(location: 0, length: 0), named: "Clear")
     }
 
     /// Lets the owner pick a text file and loads it into the buffer in place of what is there.
@@ -663,18 +668,155 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         guard let textView else { return }
         let full = NSRange(location: 0, length: (textView.string as NSString).length)
         limitUndoHistory(replacing: full.length)
-        textView.breakUndoCoalescing()
-        guard textView.shouldChangeText(in: full, replacementString: text) else { return }
-        textView.replaceCharacters(in: full, with: text)
-        textView.didChangeText()
-        undoManager?.setActionName("Open")
-        textView.breakUndoCoalescing()
-        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        replace(full, with: text, selection: NSRange(location: 0, length: 0), named: "Open")
         if let scrollView {
             scrollView.contentView.scroll(to: NSPoint(x: 0, y: -Self.topInset))
             scrollView.reflectScrolledClipView(scrollView.contentView)
         }
         refreshState()
+    }
+
+    // MARK: - Markdown editing
+
+    /// Return in a list: continues it, or ends it in an empty item. Looks at one line's prefix.
+    private func newline() -> Bool {
+        guard let textView, let string = textView.textStorage?.mutableString else { return false }
+        let selection = textView.selectedRange()
+        let line = MarkdownEditing.line(at: selection.location, in: string)
+        guard let edit = MarkdownEditing.newline(in: string, selection: selection,
+                                                 inFence: highlighter.isInFence(lineAt: line.start)) else { return false }
+        if edit.replacement.isEmpty {
+            perform(edit, named: "End List")
+        } else {
+            // As typed text: undo groups it with the typing around it, as with a plain Return.
+            textView.insertText(edit.replacement, replacementRange: edit.range)
+            textView.setSelectedRange(edit.selection)
+        }
+        return true
+    }
+
+    /// Tab and ⇧Tab on list items. Anywhere else, Tab types a tab.
+    private func tab(outdent: Bool) -> Bool {
+        guard let textView, let string = textView.textStorage?.mutableString else { return false }
+        guard let edit = MarkdownEditing.indent(in: string, selection: textView.selectedRange(), outdent: outdent) else {
+            return false
+        }
+        if MarkdownEditing.isNoChange(edit) {
+            NSSound.beep()
+        } else {
+            perform(edit, named: outdent ? "Outdent" : "Indent")
+        }
+        return true
+    }
+
+    func toggleBold() {
+        markdownEdit("Bold") { MarkdownEditing.toggleBold(in: $0, selection: $1) }
+    }
+
+    func toggleCode() {
+        markdownEdit("Code") { MarkdownEditing.toggleCode(in: $0, selection: $1) }
+    }
+
+    /// A link from the selection; an address on the clipboard becomes its target.
+    func insertLink() {
+        let clipboard = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let url = clipboard.flatMap { MarkdownEditing.isAddress($0) ? $0 : nil }
+        markdownEdit("Link") { MarkdownEditing.link(in: $0, selection: $1, url: url) }
+    }
+
+    func toggleTask() {
+        markdownEdit("Toggle Task") { MarkdownEditing.toggleTasks(in: $0, selection: $1) }
+    }
+
+    private func markdownEdit(_ name: String, _ make: (NSString, NSRange) -> MarkdownEditing.Edit?) {
+        defer { focus() }
+        guard let textView, let string = textView.textStorage?.mutableString,
+              let edit = make(string, textView.selectedRange()) else { NSSound.beep(); return }
+        perform(edit, named: name)
+    }
+
+    /// Makes `edit` as one undo step called `name` and selects what it says.
+    private func perform(_ edit: MarkdownEditing.Edit, named name: String) {
+        replace(edit.range, with: edit.replacement, selection: edit.selection, named: name)
+        // To the start only: making a whole-buffer selection visible would lay out all of it.
+        textView?.scrollRangeToVisible(NSRange(location: edit.selection.location, length: 0))
+    }
+
+    /// Replaces `range` with `text` as one undo step called `name`, then selects `selection`.
+    ///
+    /// Undo keeps the replaced text as plain characters. NSTextView's own undo (registered in
+    /// `shouldChangeText`) copies it with all its attributes: for a fully coloured 13 MB buffer
+    /// that took 4.7 s on the main thread, and it held every colour run in memory. The colours
+    /// come from the text, so the highlighter puts them back after an undo.
+    private func replace(_ range: NSRange, with text: String, selection: NSRange, named name: String) {
+        guard let textView, let string = textView.textStorage?.mutableString else { return }
+        let old = string.substring(with: range)
+        let oldSelection = textView.selectedRange()
+        textView.breakUndoCoalescing()
+        textView.replaceCharacters(in: range, with: text)
+        textView.didChangeText()
+        let inserted = NSRange(location: range.location, length: (text as NSString).length)
+        // Undoing registers the opposite replacement, which is the redo.
+        undoManager?.registerUndo(withTarget: self) { controller in
+            MainActor.assumeIsolated {
+                controller.replace(inserted, with: old, selection: oldSelection, named: name)
+            }
+        }
+        undoManager?.setActionName(name)
+        textView.breakUndoCoalescing()
+        textView.setSelectedRange(selection)
+        refreshState()
+    }
+
+    /// Line operations on more text than this run off the main thread.
+    static let lineOperationSyncLimit = Highlighter.syncLimit
+    private var lineOperationRunning = false
+
+    /// Sort Lines, Remove Duplicate Lines, Trim Whitespace: on the selected lines, or on the
+    /// whole buffer with nothing selected. One undo step that covers only the lines that change.
+    /// A large block is worked out in the background (sorting 200 000 lines takes about half a
+    /// second); if the text changes meanwhile, the result is dropped.
+    func run(_ operation: MarkdownEditing.LineOperation, named name: String) {
+        defer { focus() }
+        guard let textView, let string = textView.textStorage?.mutableString, !lineOperationRunning else {
+            NSSound.beep()
+            return
+        }
+        let selection = textView.selectedRange()
+        let block = MarkdownEditing.lineBlock(in: string, selection: selection)
+        let inFence = highlighter.isInFence(lineAt: block.location)
+        let units = Self.snapshot(of: string, range: block)
+        let work: @Sendable () -> MarkdownEditing.Edit? = {
+            guard let result = MarkdownEditing.apply(operation, to: units, inFence: inFence) else { return nil }
+            return MarkdownEditing.replace(block, old: units, with: result, selection: selection)
+        }
+        if block.length <= Self.lineOperationSyncLimit {
+            guard let edit = work() else { NSSound.beep(); return }
+            perform(edit, named: name)
+            return
+        }
+        lineOperationRunning = true
+        let started = revision
+        DispatchQueue.global(qos: .userInitiated).async {
+            let edit = work()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { [weak self] in
+                    guard let self else { return }
+                    self.lineOperationRunning = false
+                    guard let edit, self.revision == started else { NSSound.beep(); return }
+                    #if SELFTEST
+                    let applying = Date()
+                    defer {
+                        Self.lastLineOperationApply = Date().timeIntervalSince(applying)
+                        Self.lastLineOperationLength = edit.range.length
+                    }
+                    #endif
+                    self.limitUndoHistory(replacing: edit.range.length)
+                    self.perform(edit, named: name)
+                    self.focus()
+                }
+            }
+        }
     }
 
     /// Opens the link the cursor is in.

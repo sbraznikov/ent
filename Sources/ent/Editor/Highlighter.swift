@@ -62,6 +62,11 @@ nonisolated final class Highlighter: NSObject, NSTextStorageDelegate {
 
     var hasQueuedWork: Bool { !toParse.isEmpty || !toApply.isEmpty }
 
+    /// Whether the line starting at `location` is inside a fenced code block. A binary search.
+    func isInFence(lineAt location: Int) -> Bool {
+        fences.isInFence(lineAt: location)
+    }
+
     // MARK: - Edits
 
     func textStorage(

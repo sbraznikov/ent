@@ -158,6 +158,7 @@ final class SelfTest: NSObject {
         case "scroll": scrollPhase()
         case "open": openPhase()
         case "cli": cliPhase()
+        case "markdown": markdownPhase()
         default: check("known phase", false, phase)
         }
         writeReport()
@@ -488,6 +489,95 @@ final class SelfTest: NSObject {
         wait(0.3)
         let left = copies().subtracting(before)
         check("the standard input copy is deleted once read", left.isEmpty, "\(left)")
+    }
+
+    /// List editing with real keys, the Markdown menu by its shortcuts, line operations.
+    private func markdownPhase() {
+        func reset(_ string: String, caret: Int? = nil) {
+            textView.string = string
+            textView.setSelectedRange(NSRange(location: caret ?? (string as NSString).length, length: 0))
+            textView.undoManager?.removeAllActions()
+        }
+        func caret() -> Int { textView.selectedRange().location }
+
+        reset("- one")
+        press("\r", code: 36)
+        check("Return continues a list", text == "- one\n- " && caret() == 8, text.debugDescription)
+        type("two")
+        press("\r", code: 36)
+        press("\r", code: 36)
+        check("Return in an empty item ends the list", text == "- one\n- two\n" && caret() == 12, text.debugDescription)
+        press("\r", code: 36)
+        check("Return after the list is a plain Return", text == "- one\n- two\n\n", text.debugDescription)
+
+        reset("1. [x] done")
+        press("\r", code: 36)
+        check("Return after a task gives the next number and an empty box", text == "1. [x] done\n2. [ ] ", text.debugDescription)
+
+        reset("```\n- code")
+        press("\r", code: 36)
+        check("Return in a code block is plain", text == "```\n- code\n", text.debugDescription)
+
+        reset("- one\n- two")
+        press("\t", code: 48)
+        check("Tab nests a list item", text == "- one\n  - two" && caret() == 13, text.debugDescription)
+        press("\u{19}", code: 48, modifiers: .shift)
+        check("⇧Tab takes it back out", text == "- one\n- two", text.debugDescription)
+        reset("plain")
+        press("\t", code: 48)
+        check("Tab outside a list types a tab", text == "plain\t", text.debugDescription)
+
+        reset("- [ ] buy milk", caret: 8)
+        press("t", code: 17, modifiers: .command)
+        check("⌘T ticks the task", text == "- [x] buy milk" && caret() == 8, text.debugDescription)
+        check("Toggle Task is one undo step", textView.undoManager?.undoActionName == "Toggle Task",
+              textView.undoManager?.undoActionName ?? "nil")
+        press("t", code: 17, modifiers: .command)
+        check("⌘T opens it again", text == "- [ ] buy milk", text.debugDescription)
+
+        reset("a word here")
+        textView.setSelectedRange(NSRange(location: 2, length: 4))
+        press("b", code: 11, modifiers: .command)
+        check("⌘B wraps the selection in **", text == "a **word** here" && textView.selectedRange() == NSRange(location: 4, length: 4),
+              text.debugDescription)
+        press("b", code: 11, modifiers: .command)
+        check("⌘B again unwraps it", text == "a word here", text.debugDescription)
+        // Synthesised ⇧⌘ keys do not reach a menu item the way real ones do (see checkColoring);
+        // the shortcut is checked in checkMenus, the item is used here.
+        if let item = menuItems()["Markdown > Code"], let menu = item.menu {
+            menu.performActionForItem(at: menu.index(of: item))
+        }
+        check("Markdown > Code wraps it in backticks", text == "a `word` here", text.debugDescription)
+        textView.undoManager?.undo()
+        check("Undo takes the backticks away", text == "a word here", text.debugDescription)
+        NSPasteboard.general.clearContents()
+        textView.setSelectedRange(NSRange(location: 2, length: 4))
+        press("k", code: 40, modifiers: .command)
+        check("⌘K makes a link with the cursor in the parentheses", text == "a [word]() here" && caret() == 9, text.debugDescription)
+
+        reset("b\nc\na\nb", caret: 0)
+        press("s", code: 1, modifiers: [.command, .option])
+        check("⌥⌘S sorts the buffer", text == "a\nb\nb\nc", text.debugDescription)
+        press("u", code: 32, modifiers: [.command, .option])
+        check("⌥⌘U removes duplicate lines", text == "a\nb\nc", text.debugDescription)
+        reset("x   y  \nz ")
+        press("t", code: 17, modifiers: [.command, .option])
+        check("⌥⌘T trims whitespace", text == "x y\nz", text.debugDescription)
+
+        // A block larger than the sync limit is sorted in the background.
+        let count = 40_000
+        let lines = (0..<count).map { "line \(($0 * 7919) % count)" }
+        let big = lines.joined(separator: "\n")
+        reset(big, caret: 0)
+        let start = Date()
+        press("s", code: 1, modifiers: [.command, .option])
+        let returned = Date().timeIntervalSince(start)
+        let sorted = (0..<count).map { "line \($0)" }.joined(separator: "\n")
+        check("a large sort runs in the background", wait(upTo: 10) { text == sorted }, "\(text.prefix(40))")
+        note("sort of \(count) lines: menu returned after \(Int(returned * 1000)) ms (incl. 30 ms key pause), done after \(Int(Date().timeIntervalSince(start) * 1000)) ms")
+        check("the main thread is not held by a large sort", returned < 0.1, "\(returned) s")
+        textView.undoManager?.undo()
+        check("Undo brings the order back", text == big)
     }
 
     private func writeProgress() {
@@ -859,6 +949,8 @@ final class SelfTest: NSObject {
         wait(1)
         let idle = cpuPercent { wait(3) }
         note(String(format: "CPU at rest: %.1f %%", idle))
+        textView.insertText("\n- ", replacementRange: NSRange(location: (text as NSString).length, length: 0))
+        latency("list typing with Return continuing it", at: (text as NSString).length, typing: "item\r")
         let clip = textView.enclosingScrollView!.contentView
         func scroll(_ name: String, from top: CGFloat) {
             clip.scroll(to: NSPoint(x: 0, y: top))
@@ -890,21 +982,38 @@ final class SelfTest: NSObject {
         textView.isContinuousSpellCheckingEnabled = true
         note(String(format: "memory after scrolling: footprint %.0f MB, peak %.0f MB", Self.footprintMB(), Self.peakFootprintMB()))
 
+        // Line operations on the whole buffer: worked out in the background; the main thread
+        // pays for putting the result in.
+        for (operation, name) in [(MarkdownEditing.LineOperation.trimWhitespace, "trim whitespace"), (.sort, "sort")] {
+            textView.setSelectedRange(NSRange(location: 0, length: 0))
+            let start = Date()
+            controller.run(operation, named: name)
+            let returned = Date().timeIntervalSince(start)
+            let done = wait(upTo: 60) { !controller.isLineOperationRunning }
+            note(String(format: "%@ of the whole buffer: done %@ after %.0f ms; main thread: %.1f ms to start, %.0f ms to put in (%d characters changed)",
+                        name, done ? "yes" : "no", Date().timeIntervalSince(start) * 1000, returned * 1000,
+                        EntController.lastLineOperationApply * 1000, EntController.lastLineOperationLength))
+            controller.undo()
+            wait(0.2)
+        }
+
         // Memory over Open → Clear → Undo with a 9 MB file, each step in its own pass of the loop.
         var heap: [String] = []
+        var mainThread: [String] = []
         let peakBefore = Self.peakFootprintMB()
         steps = [
             { [self] in autoreleasepool { textView.undoManager?.removeAllActions(); textView.string = "" } },
             { heap.append(String(format: "empty %.0f", Self.heapMB())) },
-            { [self] in autoreleasepool { try? controller.load(from: bigFile) } },
+            { [self] in autoreleasepool { let t = Date(); try? controller.load(from: bigFile); mainThread.append(String(format: "Open %.0f", Date().timeIntervalSince(t) * 1000)) } },
             { heap.append(String(format: "Open %.0f", Self.heapMB())) },
-            { [self] in autoreleasepool { controller.clear() } },
+            { [self] in autoreleasepool { let t = Date(); controller.clear(); mainThread.append(String(format: "Clear %.0f", Date().timeIntervalSince(t) * 1000)) } },
             { heap.append(String(format: "Clear %.0f", Self.heapMB())) },
-            { [self] in autoreleasepool { controller.undo() } },
+            { [self] in autoreleasepool { let t = Date(); controller.undo(); mainThread.append(String(format: "Undo %.0f", Date().timeIntervalSince(t) * 1000)) } },
             { [self] in
                 heap.append(String(format: "Undo %.0f", Self.heapMB()))
                 note("Open → Clear → Undo of 9 MB, live heap in MB: " + heap.joined(separator: ", ")
-                     + String(format: "; peak footprint %.0f MB (before %.0f MB)", Self.peakFootprintMB(), peakBefore))
+                     + String(format: "; peak footprint %.0f MB (before %.0f MB)", Self.peakFootprintMB(), peakBefore)
+                     + "; main thread in ms: " + mainThread.joined(separator: ", "))
                 check("Undo brings the 9 MB text back", text == big)
                 textView.string = ""
                 controller.flush(waitForDisk: true)
@@ -1030,7 +1139,22 @@ final class SelfTest: NSObject {
         has("Format > Smaller", "-", .command)
         has("Format > Default Font Size", "0", .command)
         has("Format > Syntax Coloring", "h", [.command, .shift])
+        has("Markdown > Bold", "b", .command)
+        has("Markdown > Code", "c", [.command, .shift])
+        has("Markdown > Link", "k", .command)
+        has("Markdown > Toggle Task", "t", .command)
+        has("Markdown > Sort Lines", "s", [.command, .option])
+        has("Markdown > Remove Duplicate Lines", "u", [.command, .option])
+        has("Markdown > Trim Whitespace", "t", [.command, .option])
         has("Window > Default Window Size", "0", [.command, .option])
+        // No shortcut is taken twice.
+        var seen: [String: [String]] = [:]
+        for (path, item) in items where !item.keyEquivalent.isEmpty {
+            let mask = item.keyEquivalentModifierMask.intersection([.command, .shift, .option, .control]).rawValue
+            seen["\(item.keyEquivalent.lowercased()) \(mask)", default: []].append(path)
+        }
+        let clashes = seen.values.filter { $0.count > 1 }.map { $0.sorted().joined(separator: " = ") }
+        check("every shortcut is used once", clashes.isEmpty, clashes.joined(separator: "; "))
         has("ent > Quit ent", "q", .command)
         note("menus: " + items.keys.sorted().joined(separator: " | "))
     }

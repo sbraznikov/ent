@@ -6,6 +6,9 @@ final class EntTextView: NSTextView {
     var onOptionChange: ((TextOption, Bool) -> Void)?
     var onMoveToWindow: (() -> Void)?
     var onClear: (() -> Void)?
+    /// Return, Tab and ⇧Tab, for list editing. Return true when handled.
+    var onNewline: (() -> Bool)?
+    var onTab: ((_ outdent: Bool) -> Bool)?
 
     static let deleteKeyCode: UInt16 = 51
 
@@ -39,6 +42,19 @@ final class EntTextView: NSTextView {
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+
+    // While an input method composes text, its keys are its own.
+    override func insertNewline(_ sender: Any?) {
+        if hasMarkedText() || onNewline?() != true { super.insertNewline(sender) }
+    }
+
+    override func insertTab(_ sender: Any?) {
+        if hasMarkedText() || onTab?(false) != true { super.insertTab(sender) }
+    }
+
+    override func insertBacktab(_ sender: Any?) {
+        if hasMarkedText() || onTab?(true) != true { super.insertBacktab(sender) }
     }
 
     // The Edit menu switches. Only the menu actions are overridden: AppKit reads the
