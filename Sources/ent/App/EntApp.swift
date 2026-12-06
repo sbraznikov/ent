@@ -28,6 +28,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
     }
 
+    /// Files from Finder or the `ent` command go into the buffer.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        controller.open(urls)
+    }
+
     func applicationDidBecomeActive(_ notification: Notification) {
         controller.focus()
     }

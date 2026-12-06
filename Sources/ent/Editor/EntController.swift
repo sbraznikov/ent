@@ -292,6 +292,10 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         Self.firstInteractiveAt = Date()
         #endif
         reportBrokenBuffer()
+        if let url = pendingOpen {
+            pendingOpen = nil
+            read(url)
+        }
     }
 
     /// Scrolls so that the line starting at UTF-16 offset `anchor` is at the top again, `offset`
@@ -590,21 +594,60 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
             guard let self else { return }
             defer { self.focus() }
             guard response == .OK, let url = panel.url else { return }
-            // Read off the main thread; only putting the text in the view happens here.
-            DispatchQueue.global(qos: .userInitiated).async {
-                let read = Swift.Result { try BufferStore.readTextFile(at: url) }
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated { [weak self] in
-                        guard let self else { return }
-                        switch read {
-                        case .success(let text):
-                            self.replaceBuffer(with: text)
-                        case .failure(let error):
-                            self.showAlert(message: "\(url.lastPathComponent) could not be opened",
-                                           info: error.localizedDescription)
-                        }
-                        self.focus()
+            self.read(url)
+        }
+    }
+
+    /// Opens files handed over by Finder or the `ent` command. Only the last one goes into the
+    /// buffer; there is one buffer. At launch it waits until the saved buffer and view are back,
+    /// so the opened file wins over the restored cursor and scroll.
+    func open(_ urls: [URL]) {
+        // Earlier files of the same request are never read; standard input copies go now.
+        for url in urls.dropLast() where Self.isCommandLineCopy(url) {
+            try? FileManager.default.removeItem(at: url)
+        }
+        guard let url = urls.last else { return }
+        if restored {
+            read(url)
+        } else {
+            if let waiting = pendingOpen, Self.isCommandLineCopy(waiting) {
+                try? FileManager.default.removeItem(at: waiting)
+            }
+            pendingOpen = url
+        }
+    }
+
+    private var pendingOpen: URL?
+
+    /// Where `ent` puts what it reads from standard input (the per-user temporary folder, the
+    /// same one this app gets). Such copies are deleted once read.
+    nonisolated static let commandLineFolder = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        .appendingPathComponent("ent-cli", isDirectory: true)
+
+    nonisolated static func isCommandLineCopy(_ url: URL) -> Bool {
+        url.standardizedFileURL.resolvingSymlinksInPath().deletingLastPathComponent().path
+            == commandLineFolder.resolvingSymlinksInPath().path
+    }
+
+    /// Reads `url` off the main thread and puts it in the buffer.
+    private func read(_ url: URL) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let read = Swift.Result { try BufferStore.readTextFile(at: url) }
+            if Self.isCommandLineCopy(url) {
+                try? FileManager.default.removeItem(at: url)
+            }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { [weak self] in
+                    guard let self else { return }
+                    switch read {
+                    case .success(let text):
+                        self.replaceBuffer(with: text)
+                    case .failure(let error):
+                        let name = Self.isCommandLineCopy(url) ? "Standard input" : url.lastPathComponent
+                        self.showAlert(message: "\(name) could not be opened",
+                                       info: error.localizedDescription)
                     }
+                    self.focus()
                 }
             }
         }

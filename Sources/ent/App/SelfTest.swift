@@ -157,6 +157,7 @@ final class SelfTest: NSObject {
         case "broken": brokenPhase()
         case "scroll": scrollPhase()
         case "open": openPhase()
+        case "cli": cliPhase()
         default: check("known phase", false, phase)
         }
         writeReport()
@@ -443,6 +444,56 @@ final class SelfTest: NSObject {
     }
 
     /// Expects buffer.md = "old buffer" and the mono font: opening files and the window size.
+    /// Waits up to `seconds` for `condition`, handling events as the app does: Apple Events
+    /// (files sent by `open`) arrive only through NSApp's event queue, not the bare run loop.
+    private func wait(upTo seconds: Double, for condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition() {
+            if Date() >= deadline { return false }
+            if let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.05),
+                                           inMode: .default, dequeue: true) {
+                NSApp.sendEvent(event)
+            }
+        }
+        return true
+    }
+
+    /// The `ent` command. Launched with cli-1.txt as a file to open, over buffer.md = "old buffer".
+    /// The script then sends cli-2.txt and a line on standard input, each after a READY line.
+    private func cliPhase() {
+        let first = "from the command line\n"
+        check("file given at launch replaces the restored buffer",
+              wait(upTo: 5) { text == first }, text.debugDescription)
+        check("cursor at the start after a launch open", textView.selectedRange() == NSRange(location: 0, length: 0),
+              "\(textView.selectedRange())")
+        check("launch open is one undo step named Open", textView.undoManager?.undoActionName == "Open",
+              textView.undoManager?.undoActionName ?? "nil")
+        textView.undoManager?.undo()
+        check("Undo brings the old buffer back", text == "old buffer", text.debugDescription)
+        textView.undoManager?.redo()
+
+        note("READY file")
+        writeProgress()
+        let second = "second file\n"
+        check("ent FILE opens into the running app", wait(upTo: 8) { text == second }, text.debugDescription)
+
+        func copies() -> Set<String> {
+            Set((try? FileManager.default.contentsOfDirectory(atPath: EntController.commandLineFolder.path)) ?? [])
+        }
+        let before = copies()
+        note("READY stdin")
+        writeProgress()
+        let piped = "piped Привет 👋\n"
+        check("COMMAND | ent opens standard input", wait(upTo: 8) { text == piped }, text.debugDescription)
+        wait(0.3)
+        let left = copies().subtracting(before)
+        check("the standard input copy is deleted once read", left.isEmpty, "\(left)")
+    }
+
+    private func writeProgress() {
+        try? lines.joined(separator: "\n").appending("\n").write(to: reportURL, atomically: true, encoding: .utf8)
+    }
+
     private func openPhase() {
         let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ENT_DATA_DIR"]!)
 

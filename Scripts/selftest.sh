@@ -98,6 +98,31 @@ echo '{"font":"mono"}' > "$DATA/settings.json"
 run_phase open wait
 show open
 
+# 7. The ent command. The launch goes through open directly, so the app gets the throwaway
+# data folder; later calls go through the script to the running copy.
+printf 'old buffer' > "$DATA/buffer.md"
+echo '{"font":"mono"}' > "$DATA/settings.json"
+printf 'from the command line\n' > "$WORK/cli-1.txt"
+printf 'second file\n' > "$WORK/cli-2.txt"
+rm -f "$WORK/cli.txt"
+open -n --env ENT_DATA_DIR="$DATA" -a "$PWD/$APP" "$WORK/cli-1.txt" --args -EntSelfTest cli -EntSelfTestReport "$WORK/cli.txt"
+wait_for() {  # line in the cli report
+    for _ in $(seq 1 100); do grep -q "$1" "$WORK/cli.txt" 2>/dev/null && return 0; sleep 0.1; done
+    return 1
+}
+CLI="Sources/CLI/ent"
+if wait_for "READY file"; then
+    (cd "$WORK" && ENT_APP="$OLDPWD/$APP" "$OLDPWD/$CLI" cli-2.txt)
+fi
+if wait_for "READY stdin"; then
+    printf 'piped Привет 👋\n' | ENT_APP="$PWD/$APP" "$CLI"
+fi
+wait_for "^DONE"
+show cli
+"$CLI" --help | grep -q "ent FILE"; expect "ent --help" $?
+"$CLI" "$WORK/missing.txt" 2>/dev/null; [[ $? == 1 ]]; expect "ent with a missing file fails" $?
+"$CLI" a b >/dev/null 2>&1; [[ $? == 2 ]]; expect "ent with two files is a usage error" $?
+
 rm -rf "$WORK"
 echo
 if [[ $FAILED == 0 ]]; then echo "selftest passed"; else echo "selftest FAILED"; exit 1; fi

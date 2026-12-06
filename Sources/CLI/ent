@@ -1,0 +1,63 @@
+#!/bin/sh
+# ent from the command line. Ships inside ent.app (Contents/Resources/ent); ./build.sh install
+# links it into ~/.local/bin. A shell script on purpose: nothing to start but `open`.
+set -eu
+
+BUNDLE=local.ent.mac
+
+usage() {
+    cat <<'TEXT'
+usage: ent             open ent
+       ent FILE        put FILE into the buffer (one undo step, like ⌘O)
+       ent -           put standard input into the buffer
+       COMMAND | ent   the same, from a pipe
+TEXT
+}
+
+fail() {
+    echo "ent: $1" >&2
+    exit 1
+}
+
+case "${1-}" in
+    -h | --help) usage; exit 0 ;;
+esac
+[ $# -le 1 ] || { usage >&2; exit 2; }
+
+open_app() {
+    if [ -n "${ENT_APP-}" ]; then  # a particular copy of the app, for the self-test
+        open -a "$ENT_APP" "$@"
+    else
+        open -b "$BUNDLE" "$@" || fail "ent.app is not installed (./build.sh install)"
+    fi
+}
+
+if [ $# -eq 0 ] && [ -t 0 ]; then
+    open_app
+    exit 0
+fi
+
+if [ $# -eq 0 ] || [ "$1" = - ]; then
+    # The app's temporary folder is the same per-user folder; it deletes the copy once read.
+    dir="$(getconf DARWIN_USER_TEMP_DIR)ent-cli"
+    mkdir -p "$dir"
+    copy="$(mktemp "$dir/stdin.XXXXXX")"
+    cat > "$copy"
+    if [ ! -s "$copy" ]; then
+        rm -f "$copy"
+        open_app
+        exit 0
+    fi
+    open_app "$copy"
+    exit 0
+fi
+
+file="$1"
+[ -e "$file" ] || fail "$file: no such file"
+[ -f "$file" ] || fail "$file: not a file"
+[ -r "$file" ] || fail "$file: permission denied"
+case "$file" in
+    /*) ;;
+    *) file="$PWD/$file" ;;
+esac
+open_app "$file"

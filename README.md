@@ -70,6 +70,21 @@ the start of the line, as everywhere on macOS.
 
 The round "…" button in the top right corner offers Open, Share, Save, Font, Undo and Clear for the mouse.
 
+## Command line
+
+`./build.sh install` links the `ent` command into `~/.local/bin` (add it to `PATH` if it is not
+there). It is a small shell script inside the app, so it always matches the installed version.
+
+```sh
+ent                 # open ent
+ent notes.md        # put a file into the buffer, like ⌘O (⌘Z brings the old text back)
+git log | ent       # put standard input into the buffer
+ent -               # the same, explicitly
+```
+
+Opening goes through `open`, so ent starts if it is not running. Standard input is copied to a
+file in your temporary folder, which ent deletes once it has read it.
+
 ## Requirements
 
 - macOS 26 or later, Apple silicon
@@ -81,7 +96,7 @@ The round "…" button in the top right corner offers Open, Share, Save, Font, U
 ```sh
 git clone https://github.com/sbraznikov/ent.git
 cd ent
-./build.sh install    # build, copy to /Applications and open
+./build.sh install    # build, copy to /Applications, link the ent command and open
 ```
 
 Other commands:
@@ -123,6 +138,7 @@ A `buffer.md` that cannot be read is never overwritten: it is renamed to
 | `Sources/ent/App/EntCommands.swift` | Menu bar |
 | `Sources/ent/App/SelfTest.swift` | In-app self-test, Debug builds only |
 | `Sources/ent/Fonts` | JetBrains Mono and its license |
+| `Sources/CLI/ent` | The `ent` command, copied into the app |
 | `Tests/entTests` | Unit tests for storage |
 | `SPEC.md` | The specification the app was built from (in Russian) |
 

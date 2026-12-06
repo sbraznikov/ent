@@ -2,7 +2,7 @@
 # Builds ent.app.
 #   ./build.sh            generate the project and build Release into build/ent.app
 #   ./build.sh test       run the unit tests
-#   ./build.sh install    build, copy to /Applications and open it
+#   ./build.sh install    build, copy to /Applications, link the `ent` command and open it
 #   ./build.sh icon       redraw the app icon into the asset catalog
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -62,6 +62,14 @@ if [[ "${1:-build}" == "install" ]]; then
     osascript -e 'tell application id "local.ent.mac" to quit' >/dev/null 2>&1 || true
     rm -rf /Applications/ent.app
     cp -R build/ent.app /Applications/ent.app
-    open /Applications/ent.app
     echo "installed /Applications/ent.app"
+    # The `ent` command: a link into the app, so it always matches the installed version.
+    mkdir -p "$HOME/.local/bin"
+    ln -sf /Applications/ent.app/Contents/Resources/ent "$HOME/.local/bin/ent"
+    echo "linked $HOME/.local/bin/ent"
+    case ":$PATH:" in
+        *":$HOME/.local/bin:"*) ;;
+        *) echo "add ~/.local/bin to PATH to use the ent command" ;;
+    esac
+    open /Applications/ent.app
 fi

@@ -20,6 +20,9 @@ targets:
     platform: macOS
     sources:
       - Sources/ent
+      # The `ent` command, copied into Contents/Resources.
+      - path: Sources/CLI/ent
+        buildPhase: resources
     settings:
       base:
         PRODUCT_NAME: ent
