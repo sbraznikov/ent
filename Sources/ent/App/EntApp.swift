@@ -11,7 +11,8 @@ struct EntApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .windowResizability(.contentMinSize)
-        .defaultSize(width: 440, height: 640)
+        // 90 columns × 40 lines in the saved font; Window → Default Window Size (⌥⌘0) goes back to it.
+        .defaultSize(appDelegate.controller.defaultWindowSize)
         .commands {
             EntCommands(controller: appDelegate.controller)
         }

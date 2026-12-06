@@ -21,9 +21,16 @@ choose Clear.
   Edit → Substitutions are remembered.
 - **Full keyboard control.** Every command is in the menu bar with a shortcut, and the standard
   macOS Emacs-style text bindings work.
+- **⌘O opens a text file into the buffer.** The file's text replaces the buffer (⌘Z brings the old
+  text back); the buffer is not tied to the file afterwards. UTF-8 and UTF-16 text is accepted,
+  binary files are refused.
 - **⌘S saves a copy of the buffer** to a file through the system save panel, with a random name
   such as `3fa9c1e7.md` already filled in. The buffer stays as it is.
-- **Three fonts:** System, Serif (New York) and Mono (SF Mono).
+- **Three fonts:** System, Serif (New York) and Mono
+  ([JetBrains Mono](https://www.jetbrains.com/lp/mono/), bundled under the SIL Open Font License).
+  Font size from 9 to 48 pt with ⌘+ / ⌘- / ⌘0.
+- **Opens at 90 columns × 40 lines** of the current font; Window → Default Window Size (⌥⌘0)
+  returns to that size.
 - **Clickable links** for web and mail addresses.
 - **System look:** light and dark mode, accent colour and contrast settings, no colours of its own.
 - **Offline.** No network, no accounts, no dependencies.
@@ -34,11 +41,14 @@ The iPhone app's widget and its Insert Above / Below setting are not part of the
 
 | Action | Keys |
 |---|---|
+| Open a file into the buffer | ⌘O |
 | Save a copy to a file | ⌘S |
 | Share the selection, or the whole buffer | ⇧⌘E |
 | Clear the buffer (no confirmation; ⌘Z brings it back) | ⇧⌘⌫ |
 | Open the link at the cursor | ⌘↩ |
 | Font: System / Serif / Mono | ⌘1 / ⌘2 / ⌘3 |
+| Font size: bigger / smaller / default | ⌘+ / ⌘- / ⌘0 |
+| Window to 90 × 40 | ⌥⌘0 |
 | Undo / Redo | ⌘Z / ⇧⌘Z |
 | Find / next / previous | ⌘F / ⌘G / ⇧⌘G |
 | Show spelling / next misspelling | ⌘: / ⌘; |
@@ -48,7 +58,7 @@ The standard text bindings work as in any macOS text field: ⌃A, ⌃E, ⌃F, �
 ⌃Y, ⌃T, ⌃O, ⌃L, ⌃V, plus your own `~/Library/KeyBindings/DefaultKeyBinding.dict`. ⌘⌫ deletes to
 the start of the line, as everywhere on macOS.
 
-The round "…" button in the top right corner offers Share, Save, Font, Undo and Clear for the mouse.
+The round "…" button in the top right corner offers Open, Share, Save, Font, Undo and Clear for the mouse.
 
 ## Requirements
 
@@ -81,7 +91,7 @@ directory is the Command Line Tools, the scripts use `/Applications/Xcode.app` o
 | File | Contents |
 |---|---|
 | `~/Library/Application Support/ent/buffer.md` | The buffer, UTF-8 |
-| `~/Library/Application Support/ent/settings.json` | Font, cursor, scroll position, Edit menu switches |
+| `~/Library/Application Support/ent/settings.json` | Font, font size, cursor, scroll position, Edit menu switches |
 
 A `buffer.md` that cannot be read is never overwritten: it is renamed to
 `buffer.md.broken-<date>` and the app tells you.
@@ -97,6 +107,7 @@ A `buffer.md` that cannot be read is never overwritten: it is renamed to
 | `Sources/ent/App/EntApp.swift` | Window and the "…" button |
 | `Sources/ent/App/EntCommands.swift` | Menu bar |
 | `Sources/ent/App/SelfTest.swift` | In-app self-test, Debug builds only |
+| `Sources/ent/Fonts` | JetBrains Mono and its license |
 | `Tests/entTests` | Unit tests for storage |
 | `SPEC.md` | The specification the app was built from (in Russian) |
 
@@ -106,12 +117,13 @@ A `buffer.md` that cannot be read is never overwritten: it is renamed to
 folder (`ENT_DATA_DIR`, honoured only in Debug), so your real buffer is never touched. From
 inside the app it presses keys, runs menu commands and checks the results: persistence across quit
 and relaunch, `kill -9` one second after typing, an unreadable buffer, spell checking in English,
-German and Russian, Emacs-style keys, Clear and Undo, the save panel, fonts, links, plain-text
-paste and a 5000-line buffer.
+German and Russian, Emacs-style keys, Clear and Undo, the save and open panels, opening files,
+fonts and font sizes, the 90 × 40 window, links, plain-text paste and a 5000-line buffer.
 
-It cannot confirm the out-of-process save panel, open the Share menu or judge how the window
+It cannot confirm the out-of-process save and open panels, open the Share menu or judge how the window
 looks; those need a person.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). JetBrains Mono is © The JetBrains Mono Project Authors, under the
+[SIL Open Font License 1.1](Sources/ent/Fonts/JetBrainsMono-OFL.txt).

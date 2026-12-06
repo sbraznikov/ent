@@ -11,6 +11,8 @@ struct EntCommands: Commands {
 
         // Before the system group, which holds Close (⌘W).
         CommandGroup(before: .saveItem) {
+            Button("Open…") { controller.openFile() }
+                .keyboardShortcut("o", modifiers: .command)
             Button("Save…") { controller.saveToFile() }
                 .keyboardShortcut("s", modifiers: .command)
                 .disabled(controller.isEmpty)
@@ -39,6 +41,19 @@ struct EntCommands: Commands {
                     set: { _ in controller.setFont(choice) }))
                     .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
             }
+            Divider()
+            // Always enabled: at a limit they beep, like other size commands in macOS.
+            Button("Bigger") { controller.biggerFont() }
+                .keyboardShortcut("+", modifiers: .command)
+            Button("Smaller") { controller.smallerFont() }
+                .keyboardShortcut("-", modifiers: .command)
+            Button("Default Font Size") { controller.resetFontSize() }
+                .keyboardShortcut("0", modifiers: .command)
+        }
+
+        CommandGroup(after: .windowSize) {
+            Button("Default Window Size") { controller.resizeWindowToDefault() }
+                .keyboardShortcut("0", modifiers: [.command, .option])
         }
     }
 }

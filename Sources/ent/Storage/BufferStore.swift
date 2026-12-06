@@ -26,6 +26,8 @@ nonisolated enum TextOption: String, CaseIterable, Codable, Sendable {
 
 nonisolated struct EntSettings: Codable, Equatable, Sendable {
     var font: EntFont = .system
+    /// Point size of the text, the same for every font.
+    var fontSize: Double = EntSettings.defaultFontSize
     /// Cursor position in UTF-16 units.
     var cursor: Int?
     /// Vertical scroll offset of the text.
@@ -33,16 +35,21 @@ nonisolated struct EntSettings: Codable, Equatable, Sendable {
     /// Only the switches the owner changed. A missing one follows the system default.
     var textOptions: [TextOption: Bool] = [:]
 
+    static let defaultFontSize: Double = 16
+    static let fontSizes: ClosedRange<Double> = 9 ... 48
+
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case font, cursor, scroll, textOptions
+        case font, fontSize, cursor, scroll, textOptions
     }
 
     /// Reads whatever is valid and falls back to the default for the rest.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         font = (try? container.decodeIfPresent(EntFont.self, forKey: .font)) ?? .system
+        let size = (try? container.decodeIfPresent(Double.self, forKey: .fontSize)) ?? Self.defaultFontSize
+        fontSize = min(max(size, Self.fontSizes.lowerBound), Self.fontSizes.upperBound)
         cursor = try? container.decodeIfPresent(Int.self, forKey: .cursor)
         scroll = try? container.decodeIfPresent(Double.self, forKey: .scroll)
         let raw = (try? container.decodeIfPresent([String: Bool].self, forKey: .textOptions)) ?? [:]
@@ -54,6 +61,7 @@ nonisolated struct EntSettings: Codable, Equatable, Sendable {
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(font, forKey: .font)
+        try container.encode(fontSize, forKey: .fontSize)
         try container.encodeIfPresent(cursor, forKey: .cursor)
         try container.encodeIfPresent(scroll, forKey: .scroll)
         let raw = Dictionary(uniqueKeysWithValues: textOptions.map { ($0.key.rawValue, $0.value) })
@@ -142,6 +150,32 @@ nonisolated struct BufferStore: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(settings).write(to: settingsURL, options: .atomic)
+    }
+
+    enum ReadError: LocalizedError {
+        case notText
+
+        var errorDescription: String? {
+            "The file is not UTF-8 or UTF-16 text."
+        }
+    }
+
+    /// Reads a text file the owner opened: UTF-8 (with or without a byte order mark) or UTF-16
+    /// with a byte order mark. Anything else is refused rather than shown garbled.
+    static func readTextFile(at url: URL) throws -> String {
+        let data = try Data(contentsOf: url)
+        if data.starts(with: [0xEF, 0xBB, 0xBF]),
+           let text = String(validating: data.dropFirst(3), as: UTF8.self) {
+            return text
+        }
+        if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]),
+           let text = String(data: data, encoding: .utf16) {
+            return text
+        }
+        guard let text = String(validating: data, as: UTF8.self), !text.contains("\0") else {
+            throw ReadError.notText
+        }
+        return text
     }
 
     /// The name suggested in the save dialog: 8 random lowercase hex characters and `.md`.

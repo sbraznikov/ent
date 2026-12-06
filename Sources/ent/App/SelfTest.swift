@@ -151,6 +151,7 @@ final class SelfTest: NSObject {
         case "type": typePhase()
         case "broken": brokenPhase()
         case "scroll": scrollPhase()
+        case "open": openPhase()
         default: check("known phase", false, phase)
         }
         writeReport()
@@ -220,12 +221,31 @@ final class SelfTest: NSObject {
         check("⌘2 → Serif", controller.font == .serif && textView.font?.fontDescriptor.symbolicTraits.contains(.monoSpace) == false
               && textView.font?.fontName.contains("NewYork") == true, "\(String(describing: textView.font))")
         press("3", code: 20, modifiers: .command)
-        check("⌘3 → Mono", controller.font == .mono && textView.font?.isFixedPitch == true, "\(String(describing: textView.font))")
+        check("⌘3 → Mono is JetBrains Mono", controller.font == .mono && textView.font?.isFixedPitch == true
+              && textView.font?.fontName == EntController.monoFontName, "\(String(describing: textView.font))")
         let fontAtStart = textView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
         check("font applies to the whole buffer", fontAtStart?.isFixedPitch == true)
         press("1", code: 18, modifiers: .command)
         check("⌘1 → System", controller.font == .system)
         press("3", code: 20, modifiers: .command)
+
+        // Font size: ⌘+ ⌘- ⌘0 (keys of a German layout, where + needs no Shift).
+        check("default font size", controller.fontSize == EntSettings.defaultFontSize, "\(controller.fontSize)")
+        press("+", code: 30, modifiers: .command)
+        press("+", code: 30, modifiers: .command)
+        check("⌘+ twice → 18 pt", controller.fontSize == 18 && textView.font?.pointSize == 18,
+              "\(controller.fontSize) \(String(describing: textView.font))")
+        let sizeAtStart = (textView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize
+        check("size applies to the whole buffer", sizeAtStart == 18, "\(String(describing: sizeAtStart))")
+        press("-", code: 44, modifiers: .command)
+        check("⌘- → 17 pt", controller.fontSize == 17, "\(controller.fontSize)")
+        press("0", code: 29, modifiers: .command)
+        check("⌘0 → default size", controller.fontSize == EntSettings.defaultFontSize, "\(controller.fontSize)")
+        for _ in 0..<30 { controller.smallerFont() }
+        check("size stops at the smallest", controller.fontSize == EntSettings.fontSizes.lowerBound, "\(controller.fontSize)")
+        controller.resetFontSize()
+        press("+", code: 30, modifiers: .command)
+        press("+", code: 30, modifiers: .command)
 
         // Paste drops formatting.
         let pasteboard = NSPasteboard.general
@@ -243,7 +263,7 @@ final class SelfTest: NSObject {
         let pastedColor = boldRange.location == NSNotFound ? nil
             : textView.textStorage?.attribute(.foregroundColor, at: boldRange.location, effectiveRange: nil) as? NSColor
         check("⌘V pastes", boldRange.location != NSNotFound, text.debugDescription)
-        check("paste is plain text", pastedFont?.pointSize == 16 && pastedFont?.isFixedPitch == true
+        check("paste is plain text", pastedFont?.pointSize == 18 && pastedFont?.isFixedPitch == true
               && pastedColor != .systemPink, "\(String(describing: pastedFont)) \(String(describing: pastedColor))")
         pasteboard.clearContents()
         if let saved { pasteboard.setString(saved, forType: .string) }
@@ -369,7 +389,9 @@ final class SelfTest: NSObject {
         check("text has focus at launch", window.firstResponder === textView)
         check("buffer survived quit", text == "Привет Grüße hello 👋", text.debugDescription)
         check("cursor survived quit", textView.selectedRange().location == 7, "\(textView.selectedRange())")
-        check("font survived quit", controller.font == .mono && textView.font?.isFixedPitch == true)
+        check("font survived quit", controller.font == .mono && textView.font?.fontName == EntController.monoFontName)
+        check("font size survived quit", controller.fontSize == 18 && textView.font?.pointSize == 18,
+              "\(controller.fontSize) \(String(describing: textView.font))")
         check("spelling switch survived quit", !textView.isContinuousSpellCheckingEnabled)
         checkSpellingMarksInBuffer()
     }
@@ -388,6 +410,80 @@ final class SelfTest: NSObject {
         check("starts with an empty buffer", text.isEmpty, text.debugDescription)
         check("tells the owner", window.attachedSheet is NSPanel, "\(String(describing: window.attachedSheet))")
         if let sheet = window.attachedSheet { window.endSheet(sheet) }
+    }
+
+    /// Expects buffer.md = "old buffer" and the mono font: opening files and the window size.
+    private func openPhase() {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["ENT_DATA_DIR"]!)
+
+        // ⌘O shows the system open panel; Cancel leaves everything as it was.
+        press("o", code: 31, modifiers: .command)
+        wait(1.0)
+        let panel = window.attachedSheet as? NSOpenPanel
+        check("⌘O opens the system open panel", panel != nil, "\(String(describing: window.attachedSheet))")
+        if let panel {
+            check("one file at a time, no folders", !panel.allowsMultipleSelection && !panel.canChooseDirectories)
+            panel.cancel(nil)
+            wait(0.6)
+            check("Cancel keeps the buffer", text == "old buffer" && window.attachedSheet == nil, text.debugDescription)
+            check("focus back in text after the open panel", window.firstResponder === textView)
+        }
+
+        // The panel runs out of process; what it triggers is checked directly.
+        let file = folder.appending(path: "note.txt")
+        let content = "# Заметка\nGrüße, hello 👋\nhttps://example.com\n"
+        try? Data(content.utf8).write(to: file)
+        textView.setSelectedRange(NSRange(location: 4, length: 0))
+        do {
+            try controller.load(from: file)
+            check("opened file replaces the buffer", text == content, text.debugDescription)
+        } catch {
+            check("opened file replaces the buffer", false, "\(error)")
+        }
+        check("cursor at the start after opening", textView.selectedRange() == NSRange(location: 0, length: 0),
+              "\(textView.selectedRange())")
+        check("opening is one undo step named Open", textView.undoManager?.undoActionName == "Open",
+              textView.undoManager?.undoActionName ?? "nil")
+        check("opened text gets the buffer font", (textView.textStorage?.attribute(.font, at: 0, effectiveRange: nil)
+              as? NSFont)?.fontName == EntController.monoFontName)
+        wait(0.2)
+        let linkAt = (text as NSString).range(of: "example").location
+        check("links in the opened file work", textView.textStorage?.attribute(.link, at: linkAt, effectiveRange: nil) != nil)
+
+        let binary = folder.appending(path: "binary.bin")
+        try? Data([0xC3, 0x28, 0x00, 0xFF]).write(to: binary)
+        let before = text
+        check("binary file is refused", (try? controller.load(from: binary)) == nil)
+        check("buffer untouched after a refused file", text == before)
+
+        // Window → Default Window Size: 90 columns × 40 lines of JetBrains Mono.
+        controller.resizeWindowToDefault()
+        wait(0.4)
+        let expected = controller.defaultWindowSize
+        check("window gets the default size", abs(window.frame.width - expected.width) < 1
+              && abs(window.frame.height - expected.height) < 1, "\(window.frame.size) vs \(expected)")
+        let zeros = String(repeating: "0", count: 90)
+        textView.string = zeros + "\n" + zeros + "0\n" + (3...45).map { "line \($0)" }.joined(separator: "\n")
+        let layout = textView.textLayoutManager!
+        layout.ensureLayout(for: layout.documentRange)
+        var fragments: [CGRect] = []
+        layout.enumerateTextLayoutFragments(from: layout.documentRange.location, options: [.ensuresLayout]) { fragment in
+            fragments.append(fragment.layoutFragmentFrame)
+            return true
+        }
+        let lines0 = layout.textLayoutFragment(for: layout.documentRange.location)?.textLineFragments.count ?? 0
+        let lines1 = fragments.count > 1
+            ? layout.textLayoutFragment(for: CGPoint(x: 1, y: fragments[1].midY))?.textLineFragments.count ?? 0 : 0
+        check("90 columns fit on one line", lines0 == 1, "\(lines0) lines")
+        check("91 columns wrap", lines1 == 2, "\(lines1) lines")
+        controller.focus()
+        textView.scroll(NSPoint(x: 0, y: 0))
+        let visible = textView.enclosingScrollView!.contentView.bounds.height - EntController.topInset
+            - EntController.textInset.height
+        // Line 40 of the text is the 39th fragment: the first one holds two lines.
+        let fullyVisible = fragments.filter { $0.maxY <= visible + 0.5 }.count + 1
+        check("40 lines are visible", fullyVisible >= 40 && fullyVisible <= 41, "\(fullyVisible) lines, height \(visible)")
+        textView.string = ""
     }
 
     /// Expects a 5000-line buffer and a saved scroll offset of 20000.
@@ -435,12 +531,12 @@ final class SelfTest: NSObject {
                 check("menu \(path)", true)
             }
         }
+        has("File > Open…", "o", .command)
         has("File > Save…", "s", .command)
         has("File > Share…", "e", [.command, .shift])
         has("File > Close", "w", .command)
         check("no File > New", !items.keys.contains { $0.hasPrefix("File > New") },
               items.keys.filter { $0.hasPrefix("File >") }.sorted().joined(separator: ", "))
-        check("no File > Open", !items.keys.contains { $0.hasPrefix("File > Open") })
         has("Edit > Undo", "z", .command)
         has("Edit > Redo", "z", [.command, .shift])
         has("Edit > Cut", "x", .command)
@@ -457,6 +553,10 @@ final class SelfTest: NSObject {
         has("Format > System", "1", .command)
         has("Format > Serif", "2", .command)
         has("Format > Mono", "3", .command)
+        has("Format > Bigger", "+", .command)
+        has("Format > Smaller", "-", .command)
+        has("Format > Default Font Size", "0", .command)
+        has("Window > Default Window Size", "0", [.command, .option])
         has("ent > Quit ent", "q", .command)
         note("menus: " + items.keys.sorted().joined(separator: " | "))
     }
@@ -464,9 +564,10 @@ final class SelfTest: NSObject {
     private func checkActionMenu() {
         let menu = controller.buildActionMenu()
         let titles = menu.items.map { $0.isSeparatorItem ? "—" : $0.title }
-        check("… menu items", titles == ["Share", "Save…", "—", "Font", "—", "Undo", "Clear"], titles.joined(separator: ","))
-        let fonts = menu.items.first { $0.title == "Font" }?.submenu?.items.map(\.title) ?? []
-        check("… Font submenu", fonts == ["System", "Serif", "Mono"], fonts.joined(separator: ","))
+        check("… menu items", titles == ["Open…", "Share", "Save…", "—", "Font", "—", "Undo", "Clear"], titles.joined(separator: ","))
+        let fonts = menu.items.first { $0.title == "Font" }?.submenu?.items.map { $0.isSeparatorItem ? "—" : $0.title } ?? []
+        check("… Font submenu", fonts == ["System", "Serif", "Mono", "—", "Bigger", "Smaller", "Default Size"],
+              fonts.joined(separator: ","))
     }
 
     private func checkSpelling() {

@@ -1,10 +1,12 @@
 import AppKit
 import Combine
+import CoreText
 import UniformTypeIdentifiers
 
 /// Owns the buffer: the text view, its persistence and every command the app has.
 final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
     @Published private(set) var font: EntFont
+    @Published private(set) var fontSize: Double
     @Published private(set) var isEmpty = true
     @Published private(set) var canUndo = false
 
@@ -24,14 +26,15 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
     /// fresh window never overwrites the saved position.
     private var restored = false
 
-    static let fontSize: CGFloat = 17
     static let saveDelay: TimeInterval = 0.4
     static let topInset: CGFloat = 44
+    static let textInset = NSSize(width: 18, height: 8)
 
     init(store: BufferStore = BufferStore()) {
         self.store = store
         settings = store.loadSettings()
         font = settings.font
+        fontSize = settings.fontSize
         // Read before any view exists: SwiftUI ignores state published while it builds views,
         // and the menu bar would keep a stale "empty".
         let loaded = store.loadBuffer()
@@ -56,7 +59,7 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         textView.backgroundColor = .textBackgroundColor
         textView.textColor = .labelColor
         textView.insertionPointColor = .textInsertionPointColor
-        textView.textContainerInset = NSSize(width: 18, height: 8)
+        textView.textContainerInset = Self.textInset
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
@@ -124,7 +127,7 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
 
     private func applyFont() {
         guard let textView else { return }
-        let nsFont = Self.nsFont(for: font)
+        let nsFont = Self.nsFont(for: font, size: fontSize)
         textView.defaultParagraphStyle = paragraphStyle
         textView.typingAttributes = [
             .font: nsFont,
@@ -141,20 +144,69 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         textView.font = nsFont
     }
 
-    static func nsFont(for choice: EntFont) -> NSFont {
-        let system = NSFont.systemFont(ofSize: fontSize)
+    static func nsFont(for choice: EntFont, size: Double) -> NSFont {
+        let size = CGFloat(size)
+        let system = NSFont.systemFont(ofSize: size)
         switch choice {
         case .system:
             return system
         case .serif:
             if let descriptor = system.fontDescriptor.withDesign(.serif),
-               let serif = NSFont(descriptor: descriptor, size: fontSize) {
+               let serif = NSFont(descriptor: descriptor, size: size) {
                 return serif
             }
-            return NSFont(name: "Times New Roman", size: fontSize) ?? system
+            return NSFont(name: "Times New Roman", size: size) ?? system
         case .mono:
-            return NSFont.monospacedSystemFont(ofSize: fontSize - 1, weight: .regular)
+            registerBundledFonts
+            return NSFont(name: monoFontName, size: size)
+                ?? NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
         }
+    }
+
+    static let monoFontName = "JetBrainsMono-Regular"
+
+    /// JetBrains Mono ships inside the app (SIL Open Font License), so it works without being
+    /// installed. Registered for this process only, once.
+    private static let registerBundledFonts: Void = {
+        guard let url = Bundle.main.url(forResource: "JetBrainsMono-Regular", withExtension: "ttf") else {
+            NSLog("ent: JetBrains Mono is missing from the app bundle")
+            return
+        }
+        var error: Unmanaged<CFError>?
+        if !CTFontManagerRegisterFontsForURL(url as CFURL, .process, &error) {
+            // Already registered, for example because it is installed: the font is there either way.
+            NSLog("ent: JetBrains Mono: \(String(describing: error?.takeRetainedValue()))")
+        }
+    }()
+
+    // MARK: - Window size
+
+    static let defaultColumns = 90
+    static let defaultLines = 40
+
+    /// A window that shows `defaultColumns` × `defaultLines` of text in the current font.
+    /// Columns are measured with the width of "0", which is exact for the mono font.
+    var defaultWindowSize: CGSize {
+        let nsFont = Self.nsFont(for: font, size: fontSize)
+        let column = ("0" as NSString).size(withAttributes: [.font: nsFont]).width
+        let line = NSLayoutManager().defaultLineHeight(for: nsFont) + paragraphStyle.lineSpacing
+        let padding = (textView?.textContainer?.lineFragmentPadding ?? 5) * 2
+        let width = ceil(column * CGFloat(Self.defaultColumns) + Self.textInset.width * 2 + padding) + 2
+        let height = ceil(line * CGFloat(Self.defaultLines) + Self.textInset.height * 2 + Self.topInset) + 2
+        return CGSize(width: width, height: height)
+    }
+
+    /// Sets the window to the default size, keeping its top left corner where it is.
+    func resizeWindowToDefault() {
+        defer { focus() }
+        guard let window = textView?.window else { return }
+        let size = defaultWindowSize
+        var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
+        frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
+        if let visible = window.screen?.visibleFrame {
+            frame.origin.y = max(frame.origin.y, visible.minY)
+        }
+        window.setFrame(frame, display: true, animate: false)
     }
 
     /// Puts the cursor and the scroll position back where they were when the app closed.
@@ -304,6 +356,31 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         markSettingsDirty()
     }
 
+    /// Steps through the usual sizes, like the font size buttons elsewhere in macOS.
+    static let sizeSteps: [Double] = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24, 28, 32, 36, 42, 48]
+
+    func setFontSize(_ size: Double) {
+        defer { focus() }
+        let size = min(max(size, EntSettings.fontSizes.lowerBound), EntSettings.fontSizes.upperBound)
+        guard size != fontSize else { NSSound.beep(); return }
+        fontSize = size
+        settings.fontSize = size
+        applyFont()
+        markSettingsDirty()
+    }
+
+    func biggerFont() {
+        setFontSize(Self.sizeSteps.first { $0 > fontSize } ?? EntSettings.fontSizes.upperBound)
+    }
+
+    func smallerFont() {
+        setFontSize(Self.sizeSteps.last { $0 < fontSize } ?? EntSettings.fontSizes.lowerBound)
+    }
+
+    func resetFontSize() {
+        setFontSize(EntSettings.defaultFontSize)
+    }
+
     /// The window's history, the same one Edit → Undo uses.
     private var undoManager: UndoManager? { textView?.undoManager }
 
@@ -325,6 +402,48 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         textView.didChangeText()
         undoManager?.setActionName("Clear")
         textView.breakUndoCoalescing()
+        refreshState()
+    }
+
+    /// Lets the owner pick a text file and loads it into the buffer in place of what is there.
+    /// The buffer stays the buffer: the file is not linked to it, and ⌘Z brings the old text back.
+    func openFile() {
+        guard let textView, let window = textView.window, window.attachedSheet == nil else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            defer { self.focus() }
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                try self.load(from: url)
+            } catch {
+                DispatchQueue.main.async {
+                    self.showAlert(message: "\(url.lastPathComponent) could not be opened",
+                                   info: error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    /// Replaces the buffer with the contents of `url` as one undo step named Open.
+    func load(from url: URL) throws {
+        let text = try BufferStore.readTextFile(at: url)
+        guard let textView else { return }
+        let full = NSRange(location: 0, length: (textView.string as NSString).length)
+        textView.breakUndoCoalescing()
+        guard textView.shouldChangeText(in: full, replacementString: text) else { return }
+        textView.replaceCharacters(in: full, with: text)
+        textView.didChangeText()
+        undoManager?.setActionName("Open")
+        textView.breakUndoCoalescing()
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        if let scrollView {
+            scrollView.contentView.scroll(to: NSPoint(x: 0, y: -Self.topInset))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
         refreshState()
     }
 
@@ -426,6 +545,8 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         menu.autoenablesItems = false
         let empty = textView?.string.isEmpty ?? true
 
+        menu.addItem(ActionMenuItem.make("Open…", symbol: "doc", key: "o", modifiers: .command,
+                                    enabled: true) { [weak self] in self?.openFile() })
         menu.addItem(ActionMenuItem.make("Share", symbol: "square.and.arrow.up", key: "e", modifiers: [.command, .shift],
                                     enabled: !empty) { [weak self] in self?.share() })
         menu.addItem(ActionMenuItem.make("Save…", symbol: "square.and.arrow.down", key: "s", modifiers: .command,
@@ -442,6 +563,13 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
             item.state = choice == font ? .on : .off
             fontMenu.addItem(item)
         }
+        fontMenu.addItem(.separator())
+        fontMenu.addItem(ActionMenuItem.make("Bigger", symbol: nil, key: "+", modifiers: .command,
+                                        enabled: fontSize < EntSettings.fontSizes.upperBound) { [weak self] in self?.biggerFont() })
+        fontMenu.addItem(ActionMenuItem.make("Smaller", symbol: nil, key: "-", modifiers: .command,
+                                        enabled: fontSize > EntSettings.fontSizes.lowerBound) { [weak self] in self?.smallerFont() })
+        fontMenu.addItem(ActionMenuItem.make("Default Size", symbol: nil, key: "0", modifiers: .command,
+                                        enabled: fontSize != EntSettings.defaultFontSize) { [weak self] in self?.resetFontSize() })
         fontItem.submenu = fontMenu
         menu.addItem(fontItem)
         menu.addItem(.separator())

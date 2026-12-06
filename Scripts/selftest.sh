@@ -49,6 +49,7 @@ echo "== files after quit"
 [[ "$(cat "$DATA/buffer.md")" == "Привет Grüße hello 👋" ]]; expect "buffer.md written on quit (UTF-8)" $?
 grep -q '"continuousSpellChecking" : false' "$DATA/settings.json"; expect "spelling switch saved" $?
 grep -q '"font" : "mono"' "$DATA/settings.json"; expect "font saved" $?
+grep -q '"fontSize" : 18' "$DATA/settings.json"; expect "font size saved" $?
 [[ -f "$DATA/exported.md" ]]; expect "⌘S wrote exported.md" $?
 
 # 2. Relaunch: everything comes back.
@@ -81,6 +82,12 @@ python3 -I -c 'import sys; open(sys.argv[1],"w").write("\n".join(f"line {i} with
 echo '{"font":"system","cursor":100,"scroll":20000}' > "$DATA/settings.json"
 run_phase scroll wait
 show scroll
+
+# 6. Opening a file and the default window size.
+printf 'old buffer' > "$DATA/buffer.md"
+echo '{"font":"mono"}' > "$DATA/settings.json"
+run_phase open wait
+show open
 
 rm -rf "$WORK"
 echo
