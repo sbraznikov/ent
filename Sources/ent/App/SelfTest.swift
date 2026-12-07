@@ -580,6 +580,63 @@ final class SelfTest: NSObject {
         check("the main thread is not held by a large sort", returned < 0.1, "\(returned) s")
         textView.undoManager?.undo()
         check("Undo brings the order back", text == big)
+        checkCursorCentering()
+    }
+
+    /// Typing near the bottom edge brings the cursor line to the middle; moving does not.
+    private func checkCursorCentering() {
+        textView.string = (0..<300).map { "line \($0)" }.joined(separator: "\n")
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        textView.undoManager?.removeAllActions()
+        let scrollView = textView.enclosingScrollView!
+        let clip = scrollView.contentView
+        wait(0.1)
+        check("half a window of space below the last line",
+              abs(textView.textContainerInset.height * 2 - EntController.textInset.height * 2 - (clip.bounds.height / 2).rounded()) <= 1
+              && textView.textContainerOrigin.y == EntController.textInset.height,
+              "inset \(textView.textContainerInset), clip \(clip.bounds.height)")
+        // Puts the cursor at the start of line `line` and that line on the last row of the window.
+        func cursorAtBottom(line: Int) -> CGRect? {
+            let location = (text as NSString).range(of: "line \(line)\n").location
+            textView.setSelectedRange(NSRange(location: location, length: 0))
+            textView.textLayoutManager?.ensureLayout(for: textView.textLayoutManager!.documentRange)
+            guard let caret = controller.cursorRect() else { return nil }
+            clip.scroll(to: NSPoint(x: 0, y: caret.maxY - clip.bounds.height + 1))
+            scrollView.reflectScrolledClipView(clip)
+            wait(0.05)
+            return controller.cursorRect()
+        }
+        func middleOffset() -> CGFloat {
+            guard let caret = controller.cursorRect() else { return .infinity }
+            let top = clip.bounds.minY + EntController.topInset
+            return abs(caret.midY - (top + (clip.bounds.maxY - top) / 2))
+        }
+
+        guard let before = cursorAtBottom(line: 200) else { return check("cursor rect", false) }
+        let scrolledBefore = clip.bounds.minY
+        type("x")
+        check("typing at the bottom edge brings the cursor line to the middle", middleOffset() <= before.height,
+              "off by \(middleOffset()), line \(before.height)")
+        let centred = clip.bounds.minY
+        check("the text moved, not the cursor", centred > scrolledBefore + before.height * 3, "\(scrolledBefore) → \(centred)")
+        type("\n")
+        check("typing in the middle does not scroll", clip.bounds.minY == centred, "\(centred) → \(clip.bounds.minY)")
+
+        _ = cursorAtBottom(line: 100)
+        let still = clip.bounds.minY
+        press(String(Character(UnicodeScalar(NSUpArrowFunctionKey)!)), code: 126)
+        press(String(Character(UnicodeScalar(NSDownArrowFunctionKey)!)), code: 125)
+        check("arrow keys do not centre", abs(clip.bounds.minY - still) < before.height * 2 && middleOffset() > before.height * 3,
+              "\(still) → \(clip.bounds.minY)")
+
+        // At the very end there is room to bring the last line to the middle.
+        let length = (text as NSString).length
+        textView.setSelectedRange(NSRange(location: length, length: 0))
+        textView.scrollRangeToVisible(textView.selectedRange())
+        wait(0.05)
+        type("\nend")
+        check("the last line can come to the middle", middleOffset() <= before.height, "off by \(middleOffset())")
+        check("the space below is not text", text.hasSuffix("line 299\nend"))
     }
 
     private func writeProgress() {

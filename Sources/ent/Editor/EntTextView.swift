@@ -9,6 +9,8 @@ final class EntTextView: NSTextView {
     /// Return, Tab and ⇧Tab, for list editing. Return true when handled.
     var onNewline: (() -> Bool)?
     var onTab: ((_ outdent: Bool) -> Bool)?
+    /// After a key or a paste that changed the text, once AppKit has scrolled to the cursor.
+    var onTyped: (() -> Void)?
 
     static let deleteKeyCode: UInt16 = 51
 
@@ -16,6 +18,36 @@ final class EntTextView: NSTextView {
     var sideInset: CGFloat = 18 { didSet { updateInset() } }
     /// When set, the text keeps to a centred column this wide (used in full screen).
     var maxTextWidth: CGFloat? { didSet { updateInset() } }
+    /// Space above the first line.
+    var topInset: CGFloat = 8 { didSet { updateInset() } }
+    /// Empty space below the last line, so the last line can be scrolled up to the middle.
+    var bottomOverscroll: CGFloat = 0 { didSet { updateInset() } }
+
+    /// The inset is the same above and below, so it is made tall enough for the space below
+    /// and the text is moved back up to `topInset`.
+    override var textContainerOrigin: NSPoint {
+        NSPoint(x: super.textContainerOrigin.x, y: topInset)
+    }
+
+    /// Counts edits, to tell keys that changed the text from keys that only moved the cursor.
+    private var edits = 0
+
+    override func didChangeText() {
+        super.didChangeText()
+        edits += 1
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let before = edits
+        super.keyDown(with: event)
+        if edits != before { onTyped?() }
+    }
+
+    override func paste(_ sender: Any?) {
+        let before = edits
+        super.paste(sender)
+        if edits != before { onTyped?() }
+    }
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
@@ -28,8 +60,9 @@ final class EntTextView: NSTextView {
         if let maxTextWidth {
             side = max(sideInset, ((frame.width - maxTextWidth - padding) / 2).rounded(.down))
         }
-        guard textContainerInset.width != side else { return }
-        textContainerInset = NSSize(width: side, height: textContainerInset.height)
+        let height = ((topInset * 2 + bottomOverscroll) / 2).rounded(.up)
+        guard textContainerInset.width != side || textContainerInset.height != height else { return }
+        textContainerInset = NSSize(width: side, height: height)
     }
 
     /// ⇧⌘⌫ is Clear. The menu item shows it, but menus store the Delete key as 0x08 while the

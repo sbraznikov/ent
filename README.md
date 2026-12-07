@@ -17,6 +17,10 @@ choose Clear.
 - **One persistent buffer.** Saved 0.4 s after you stop typing, when you switch apps and when you
   quit. Writing happens off the main thread, so typing never waits for the disk. The cursor and
   scroll position come back too.
+- **Writing stays in the middle of the window.** When typing brings the cursor into the last three
+  lines of the window, the text scrolls at once so the cursor line is in the middle. Arrow keys,
+  clicks and search scroll as usual. Below the last line there is half a window of empty space, so
+  the end of the text can come to the middle too.
 - **System spell checking.** On by default, with the language detected automatically, so
   several languages in one buffer are each checked. Choices made in Edit → Spelling and Grammar and
   Edit → Substitutions are remembered.

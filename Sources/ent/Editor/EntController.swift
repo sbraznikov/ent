@@ -80,6 +80,7 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         textView.insertionPointColor = .textInsertionPointColor
         textView.textContainerInset = Self.textInset
         textView.sideInset = Self.textInset.width
+        textView.topInset = Self.textInset.height
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
@@ -122,6 +123,7 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         textView.onClear = { [weak self] in self?.clear() }
         textView.onNewline = { [weak self] in self?.newline() ?? false }
         textView.onTab = { [weak self] outdent in self?.tab(outdent: outdent) ?? false }
+        textView.onTyped = { [weak self] in self?.keepCursorOffBottom() }
 
         textView.textStorage?.delegate = highlighter
         highlighter.visibleRange = { [weak self] in
@@ -142,6 +144,9 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         NotificationCenter.default.addObserver(
             self, selector: #selector(recordScroll),
             name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateOverscroll),
+            name: NSView.frameDidChangeNotification, object: scrollView)
         for name in [NSWindow.willEnterFullScreenNotification, NSWindow.didEnterFullScreenNotification,
                      NSWindow.willExitFullScreenNotification, NSWindow.didExitFullScreenNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(fullScreenChanged(_:)), name: name, object: nil)
@@ -268,6 +273,48 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         updateTextColumn(fullScreen: entering)
     }
 
+    /// How close to the bottom edge, in lines, typing moves the cursor line up to the middle.
+    static let bottomMarginLines: CGFloat = 3
+
+    /// Half a window of empty space below the last line, so the last line can come to the middle.
+    @objc private func updateOverscroll() {
+        guard let textView, let scrollView else { return }
+        let half = (scrollView.contentView.bounds.height / 2).rounded()
+        if textView.bottomOverscroll != half { textView.bottomOverscroll = half }
+    }
+
+    /// When typing brings the cursor into the last lines of the window, the cursor line jumps to
+    /// the middle, so the text is written in the middle of the window rather than at its edge.
+    /// Looks at the cursor's line only.
+    func keepCursorOffBottom() {
+        guard let textView, let scrollView, let caret = cursorRect() else { return }
+        let clip = scrollView.contentView
+        let visible = clip.bounds
+        let top = visible.minY + Self.topInset
+        guard caret.minY >= top, caret.maxY > visible.maxY - Self.bottomMarginLines * caret.height else { return }
+        if textView.bottomOverscroll == 0 { updateOverscroll() }
+        let middle = top + (visible.maxY - top) / 2
+        let maxY = textView.frame.height - visible.height
+        let y = min((visible.minY + caret.midY - middle).rounded(), maxY)
+        guard y > visible.minY else { return }
+        clip.scroll(to: NSPoint(x: visible.minX, y: y))
+        scrollView.reflectScrolledClipView(clip)
+    }
+
+    /// The cursor line's rectangle in the text view, from the layout TextKit already has.
+    func cursorRect() -> CGRect? {
+        guard let textView, let layout = textView.textLayoutManager,
+              let cursor = layout.textSelections.last?.textRanges.last?.endLocation else { return nil }
+        var caret: CGRect?
+        layout.enumerateTextSegments(in: NSTextRange(location: cursor), type: .standard, options: []) { _, rect, _, _ in
+            caret = rect
+            return false
+        }
+        guard var caret, caret.height > 0 else { return nil }
+        caret.origin.y += textView.textContainerOrigin.y
+        return caret
+    }
+
     func updateTextColumn(fullScreen: Bool? = nil) {
         guard let textView else { return }
         let isFullScreen = fullScreen ?? textView.window?.styleMask.contains(.fullScreen) ?? false
@@ -289,6 +336,7 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
 
         restored = true
         updateTextColumn()
+        updateOverscroll()
         focus()
         #if SELFTEST
         Self.firstInteractiveAt = Date()
