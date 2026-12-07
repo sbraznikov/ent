@@ -88,6 +88,22 @@ character prints as typed. The copy is laid out for the page in the background (
 100 000 characters, 5 s for 13 MB) and the panel opens when it is ready; the editor stays responsive,
 and the copy is freed when the panel closes.
 
+Markdown is printed as a book page instead. If the start of the text looks like Markdown (a
+heading, code fence, link, table, strong emphasis or several list lines), the system Markdown parser
+reads it and the page is set in Charter 11.5 pt:
+- **Paragraphs:** justified and hyphenated in the language of each word (Russian, English, the
+  document's own language). The first paragraph after a heading or block starts flush; the ones
+  after it start with an indent.
+- **Headings:** real sizes, and a heading never ends a page.
+- **Lists, quotes and tables:** lists with hanging markers and ☐/☑ for tasks, quotes in italic,
+  tables with rules.
+- **Code:** in the editor's monospaced font, as typed.
+- **Punctuation:** «ёлочки» around Russian, “curly” quotes, apostrophes, dashes and ellipses.
+- **Margins:** wider side margins for a book-like line length.
+
+Large text is parsed in 256 K pieces cut between blocks. Times: 0.3 s for 100 000 characters,
+about 19 s for 13 MB, all in the background.
+
 ## Command line
 
 `./build.sh install` links the `ent` command into `~/.local/bin` (add it to `PATH` if it is not
@@ -153,6 +169,8 @@ A `buffer.md` that cannot be read is never overwritten: it is renamed to
 | `Sources/ent/Editor/EntController.swift` | The text view, saving, every command, the "…" menu |
 | `Sources/ent/Editor/EntTextView.swift` | `NSTextView` subclass |
 | `Sources/ent/Editor/PrintView.swift` | The text as it goes on paper: a separate black-on-white copy for the print panel |
+| `Sources/ent/Editor/BookTypesetter.swift` | Markdown typeset for paper like a book page, in Charter |
+| `Sources/ent/Storage/MarkdownDetector.swift` | Whether text is Markdown, from its first 32 KB; unit-tested |
 | `Sources/ent/Editor/Highlighter.swift` | Applies the parsed styles and links to the text, in time-boxed slices |
 | `Sources/ent/App/EntApp.swift` | Window and the "…" button |
 | `Sources/ent/App/EntCommands.swift` | Menu bar |

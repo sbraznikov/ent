@@ -184,6 +184,7 @@ final class SelfTest: NSObject {
         }
         checkActionMenu()
         checkPrinting()
+        checkBookPrinting()
         checkSpelling()
 
         // Emacs-style keys from the system text bindings.
@@ -1280,6 +1281,98 @@ final class SelfTest: NSObject {
         if let setup { close(setup, "page setup") }
         textView.setSelectedRange(NSRange(location: 5, length: 0))
         check("focus back in text after the print panel", window.firstResponder === textView)
+    }
+
+    /// Markdown is printed as a book page in Charter; the plain checks above cover other text.
+    private func checkBookPrinting() {
+        let markdown = """
+        # Заголовок
+
+        Первый абзац с **жирным**, *курсивом*, `кодом` и "кавычками" - и тире.
+        Строка того же абзаца.
+
+        Второй абзац, с "English quotes" and it's fine...
+
+        - пункт
+        - [x] сделано
+        1. раз
+
+        > цитата
+
+        ```
+        let x = "raw" -- as typed
+        ```
+
+        | a | b |
+        |---|--:|
+        | 1 | 2 |
+        """
+        let info = PrintView.printInfo(base: NSPrintInfo(), book: true)
+        check("book pages get wider margins", info.leftMargin >= BookTypesetter.sideMargin && info.rightMargin >= BookTypesetter.sideMargin)
+        let start = Date()
+        let layout = controller.printLayout(for: markdown, info: info)
+        defer { layout.close() }
+        note(String(format: "book typesetting of the sample: %.0f ms", Date().timeIntervalSince(start) * 1000))
+        let storage = layout.storage
+        let string = storage.string as NSString
+        check("Markdown is printed as a book", layout.isBook)
+        check("Markdown markers are gone", !storage.string.contains("**") && !storage.string.contains("# ") && !storage.string.contains("```"),
+              storage.string.debugDescription)
+        func attribute(_ key: NSAttributedString.Key, at needle: String) -> Any? {
+            let location = string.range(of: needle).location
+            return location == NSNotFound ? nil : storage.attribute(key, at: location, effectiveRange: nil)
+        }
+        let body = attribute(.font, at: "Первый") as? NSFont
+        check("book text is set in Charter", body?.familyName == "Charter" && body?.pointSize == BookTypesetter.bodySize,
+              "\(String(describing: body))")
+        let heading = attribute(.font, at: "Заголовок") as? NSFont
+        check("headings are larger and bold", (heading?.pointSize ?? 0) > BookTypesetter.bodySize * 1.5
+              && heading?.fontDescriptor.symbolicTraits.contains(.bold) == true, "\(String(describing: heading))")
+        check("strong and emphasis use Charter's faces",
+              (attribute(.font, at: "жирным") as? NSFont)?.fontDescriptor.symbolicTraits.contains(.bold) == true
+              && (attribute(.font, at: "курсивом") as? NSFont)?.fontDescriptor.symbolicTraits.contains(.italic) == true)
+        let editorFamily = EntController.nsFont(for: controller.font, size: controller.fontSize).familyName
+        check("code keeps the editor's monospaced font", (attribute(.font, at: "кодом") as? NSFont)?.familyName == editorFamily
+              && (attribute(.font, at: "let x") as? NSFont)?.familyName == editorFamily)
+        check("quotes, dashes and ellipses are typographic",
+              string.contains("«кавычками»\u{00A0}— и тире") && string.contains("“English quotes”")
+              && string.contains("it’s fine…"), storage.string.debugDescription)
+        check("code is printed as typed", string.contains("let x = \"raw\" -- as typed"))
+        check("soft line breaks join the paragraph", string.contains("тире. Строка того же"))
+        check("list items get markers", string.contains("•\tпункт") && string.contains("☑\tсделано") && string.contains("1.\tраз"))
+        let paragraph = attribute(.paragraphStyle, at: "Первый") as? NSParagraphStyle
+        let second = attribute(.paragraphStyle, at: "Второй") as? NSParagraphStyle
+        check("paragraphs are justified and hyphenated, later ones indented",
+              paragraph?.alignment == .justified && (paragraph?.hyphenationFactor ?? 0) > 0
+              && paragraph?.firstLineHeadIndent == 0 && (second?.firstLineHeadIndent ?? 0) > 0)
+        check("hyphenation follows the language", attribute(.languageIdentifier, at: "Первый") as? String == "ru"
+              && attribute(.languageIdentifier, at: "English") as? String == "en")
+        let cell = (attribute(.paragraphStyle, at: "2") as? NSParagraphStyle)?.textBlocks.first as? NSTextTableBlock
+        check("tables become table cells", cell?.table.numberOfColumns == 2 && cell?.startingColumn == 1
+              && (attribute(.paragraphStyle, at: "2") as? NSParagraphStyle)?.alignment == .right)
+
+        // A page never ends right after a heading: the break moves above it.
+        let view = PrintView(layout: layout, title: "ent")
+        let manager = layout.layoutManager
+        let headingLine = manager.lineFragmentRect(forGlyphAt: manager.glyphIndexForCharacter(at: 0), effectiveRange: nil)
+        let next = manager.lineFragmentRect(forGlyphAt: manager.glyphIndexForCharacter(at: string.range(of: "Первый").location),
+                                            effectiveRange: nil)
+        var bottom: CGFloat = 0
+        view.adjustPageHeightNew(&bottom, top: -1, bottom: next.midY, limit: -1)
+        check("a heading moves to the next page with its text", bottom == headingLine.minY, "\(bottom) vs \(headingLine)")
+
+        // Large Markdown is parsed in pieces cut between blocks; nothing is lost at the cuts.
+        let section = "## Part\n\n" + String(repeating: "Some *text* here.\n", count: 400) + "\n- a\n\n- b\n\n```\n\nX\n```\n\n"
+        let big = String(repeating: section, count: 60)
+        let chunks = BookTypesetter.chunks(big as NSString)
+        let bigString = big as NSString
+        check("large Markdown is parsed in pieces", chunks.count > 1 && chunks.allSatisfy { $0.location == 0 || bigString.character(at: $0.location) == 35 || bigString.character(at: $0.location) == 83 },
+              "\(chunks.count) pieces")
+        if let book = BookTypesetter.typeset(big, codeFont: EntController.nsFont(for: controller.font, size: controller.fontSize)) {
+            let text = book.string as NSString
+            check("pieces typeset like the whole", text.components(separatedBy: "Part").count == 61
+                  && text.components(separatedBy: "•\ta").count == 61 && !book.string.contains("```"))
+        }
     }
 
     private func checkSpelling() {

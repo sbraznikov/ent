@@ -852,14 +852,15 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
     }
 
     /// Prints the selection, or the whole buffer without one, with the system print panel.
-    /// The text is laid out for the page off the main thread; the panel opens when that is done.
+    /// Markdown is typeset like a book in Charter, other text in the editor's font. The text is laid out for the page off the main thread; the panel opens when that is done.
     func printBuffer() {
         guard let textView, let window = textView.window, window.attachedSheet == nil,
               printing == nil, !printPreparing else { return }
         let text = textToShare
         guard !text.isEmpty else { NSSound.beep(); return }
-        let info = PrintView.printInfo()
-        let input = PrintInput(text: text, info: info, font: Self.nsFont(for: font, size: fontSize),
+        let book = MarkdownDetector.isMarkdown(text)  // the first 32 KB only
+        let info = PrintView.printInfo(book: book)
+        let input = PrintInput(text: text, book: book, info: info, font: Self.nsFont(for: font, size: fontSize),
                                paragraphStyle: Self.paragraphStyle, width: PrintLayout.width(for: info))
         printPreparing = true
         DispatchQueue.global(qos: .userInitiated).async {
@@ -910,8 +911,8 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
 
     /// Lays out `text` for printing with `info` on the calling thread.
     func printLayout(for text: String, info: NSPrintInfo) -> PrintLayout {
-        PrintLayout(text: text, font: Self.nsFont(for: font, size: fontSize),
-                    paragraphStyle: Self.paragraphStyle, width: PrintLayout.width(for: info))
+        PrintLayout.make(text: text, book: MarkdownDetector.isMarkdown(text), font: Self.nsFont(for: font, size: fontSize),
+                         paragraphStyle: Self.paragraphStyle, width: PrintLayout.width(for: info))
     }
 
     /// Paper size and orientation for every later print, in the system page setup sheet.
@@ -1074,12 +1075,13 @@ final class MenuAction: NSObject {
 /// What the background print layout needs, handed to another thread once and not touched again.
 nonisolated private struct PrintInput: @unchecked Sendable {
     let text: String
+    let book: Bool
     let info: NSPrintInfo
     let font: NSFont
     let paragraphStyle: NSParagraphStyle
     let width: CGFloat
 
     nonisolated func makeLayout() -> PrintLayout {
-        PrintLayout(text: text, font: font, paragraphStyle: paragraphStyle, width: width)
+        PrintLayout.make(text: text, book: book, font: font, paragraphStyle: paragraphStyle, width: width)
     }
 }

@@ -1,19 +1,31 @@
 import AppKit
 
-/// The text laid out for paper: black on white in the editor's font, without syntax colours,
-/// wrapped to the printable width. TextKit 1 objects that belong to no view, so the layout
+/// The text laid out for paper: Markdown typeset like a book page (`BookTypesetter`), any other
+/// text black on white in the editor's font, wrapped to the printable width. TextKit 1 objects that belong to no view, so the layout
 /// (seconds for a large buffer) runs off the main thread; only one thread uses them at a time.
 nonisolated final class PrintLayout: @unchecked Sendable {
     let storage: NSTextStorage
     let layoutManager: NSLayoutManager
     let container: NSTextContainer
 
-    init(text: String, font: NSFont, paragraphStyle: NSParagraphStyle, width: CGFloat) {
-        storage = NSTextStorage(string: text, attributes: [
-            .font: Self.paperFont(font),
+    /// Markdown (`book`, from `MarkdownDetector`) is typeset as a book; other text keeps the editor's font.
+    static func make(text: String, book: Bool, font: NSFont, paragraphStyle: NSParagraphStyle, width: CGFloat) -> PrintLayout {
+        if book, let book = BookTypesetter.typeset(text, codeFont: font) {
+            return PrintLayout(storage: book, width: width, isBook: true)
+        }
+        return PrintLayout(storage: NSTextStorage(string: text, attributes: [
+            .font: paperFont(font),
             .foregroundColor: NSColor.black,
             .paragraphStyle: paragraphStyle,
-        ])
+        ]), width: width, isBook: false)
+    }
+
+    /// Whether the text is typeset Markdown.
+    let isBook: Bool
+
+    init(storage: NSTextStorage, width: CGFloat, isBook: Bool) {
+        self.storage = storage
+        self.isBook = isBook
         layoutManager = NSLayoutManager()
         // Laid out once, here; nothing is left for idle time on the main thread.
         layoutManager.backgroundLayoutEnabled = false
@@ -89,6 +101,7 @@ final class PrintView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let manager = layout.layoutManager
         let glyphs = manager.glyphRange(forBoundingRect: dirtyRect, in: layout.container)
+        if layout.isBook { manager.drawBackground(forGlyphRange: glyphs, at: .zero) }  // table rules
         manager.drawGlyphs(forGlyphRange: glyphs, at: .zero)
     }
 
@@ -100,7 +113,8 @@ final class PrintView: NSView {
         return false
     }
 
-    /// Ends the page above a line that would be cut in two. One lookup per page.
+    /// Ends the page above a line that would be cut in two, and in a book above a heading that
+    /// would be left at the foot of the page. A few lookups per page.
     override func adjustPageHeightNew(_ newBottom: UnsafeMutablePointer<CGFloat>, top: CGFloat, bottom: CGFloat, limit: CGFloat) {
         newBottom.pointee = bottom
         let manager = layout.layoutManager
@@ -110,12 +124,29 @@ final class PrintView: NSView {
         if line.minY < bottom, line.maxY > bottom, line.minY > top, line.minY >= limit {
             newBottom.pointee = line.minY
         }
+        guard layout.isBook else { return }
+        for _ in 0..<3 {
+            let end = newBottom.pointee
+            let last = manager.glyphIndex(for: NSPoint(x: 0, y: end - 1), in: layout.container)
+            let above = manager.lineFragmentRect(forGlyphAt: last, effectiveRange: nil)
+            let character = manager.characterIndexForGlyph(at: last)
+            guard above.maxY <= end + 0.5, above.minY > top, above.minY >= limit,
+                  character < layout.storage.length,
+                  layout.storage.attribute(BookTypesetter.headingKey, at: character, effectiveRange: nil) != nil
+            else { return }
+            newBottom.pointee = above.minY
+        }
     }
 
     /// The print settings for a job: the page setup the owner chose, page numbers and date in the
     /// header and footer, and the text cut into pages top to bottom.
-    static func printInfo(base: NSPrintInfo = .shared) -> NSPrintInfo {
+    /// A book page gets wider side margins, for a comfortable line length.
+    static func printInfo(base: NSPrintInfo = .shared, book: Bool = false) -> NSPrintInfo {
         let info = base.copy() as! NSPrintInfo
+        if book {
+            info.leftMargin = max(info.leftMargin, BookTypesetter.sideMargin)
+            info.rightMargin = max(info.rightMargin, BookTypesetter.sideMargin)
+        }
         info.horizontalPagination = .fit
         info.verticalPagination = .automatic
         info.isHorizontallyCentered = false
