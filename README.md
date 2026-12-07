@@ -59,6 +59,7 @@ The iPhone app's widget and its Insert Above / Below setting are not part of the
 | Open a file into the buffer | ⌘O |
 | Save a copy to a file | ⌘S |
 | Share the selection, or the whole buffer | ⇧⌘E |
+| Print the selection, or the whole buffer / page setup | ⌘P / ⇧⌘P |
 | Clear the buffer (no confirmation; ⌘Z brings it back) | ⇧⌘⌫ |
 | Open the link at the cursor | ⌘↩ |
 | Font: System / Serif / Mono | ⌘1 / ⌘2 / ⌘3 |
@@ -77,7 +78,15 @@ The standard text bindings work as in any macOS text field: ⌃A, ⌃E, ⌃F, �
 ⌃Y, ⌃T, ⌃O, ⌃L, ⌃V, plus your own `~/Library/KeyBindings/DefaultKeyBinding.dict`. ⌘⌫ deletes to
 the start of the line, as everywhere on macOS.
 
-The round "…" button in the top right corner offers Open, Share, Save, Font, Undo and Clear for the mouse.
+The round "…" button in the top right corner offers Open, Share, Save, Print, Font, Undo and
+Clear for the mouse.
+
+Printing uses the system print panel (printer, PDF, paper, orientation, scale, preview). The text
+goes on paper black on white in the current font, without syntax colours, wrapped to the page,
+with the date and page numbers in the header and footer. Ligatures are off on paper, so every
+character prints as typed. The copy is laid out for the page in the background (about 0.2 s for
+100 000 characters, 5 s for 13 MB) and the panel opens when it is ready; the editor stays responsive,
+and the copy is freed when the panel closes.
 
 ## Command line
 
@@ -143,6 +152,7 @@ A `buffer.md` that cannot be read is never overwritten: it is renamed to
 | `Sources/ent/Storage/FenceIndex.swift` | Where code blocks start, updated edit by edit; unit-tested |
 | `Sources/ent/Editor/EntController.swift` | The text view, saving, every command, the "…" menu |
 | `Sources/ent/Editor/EntTextView.swift` | `NSTextView` subclass |
+| `Sources/ent/Editor/PrintView.swift` | The text as it goes on paper: a separate black-on-white copy for the print panel |
 | `Sources/ent/Editor/Highlighter.swift` | Applies the parsed styles and links to the text, in time-boxed slices |
 | `Sources/ent/App/EntApp.swift` | Window and the "…" button |
 | `Sources/ent/App/EntCommands.swift` | Menu bar |

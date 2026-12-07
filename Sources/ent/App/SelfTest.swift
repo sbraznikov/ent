@@ -183,6 +183,7 @@ final class SelfTest: NSObject {
             note("\(path) enabled: \(item?.isEnabled ?? false)")
         }
         checkActionMenu()
+        checkPrinting()
         checkSpelling()
 
         // Emacs-style keys from the system text bindings.
@@ -997,6 +998,39 @@ final class SelfTest: NSObject {
             wait(0.2)
         }
 
+        // Print: laid out in the background, then the panel opens. A long note (the first print
+        // pays for starting the system print panel), then everything.
+        for (name, length) in [("100 000 characters", 100_000), ("100 000 characters again", 100_000), ("the whole buffer", 0)] {
+            textView.setSelectedRange(NSRange(location: 0, length: length))
+            let heapBefore = Self.heapMB()
+            let start = Date()
+            controller.printBuffer()
+            let returned = Date().timeIntervalSince(start)
+            var maxGap: TimeInterval = 0
+            var last = Date()
+            let shown = wait(upTo: 120) {
+                let now = Date()
+                maxGap = max(maxGap, now.timeIntervalSince(last))
+                last = now
+                return window.attachedSheet != nil
+            }
+            let ready = Date().timeIntervalSince(start)
+            let view = controller.printing?.view as? PrintView
+            let info = controller.printing?.printInfo
+            let pageHeight = info.map { $0.paperSize.height - $0.topMargin - $0.bottomMargin } ?? 1
+            let heapOpen = Self.heapMB()
+            if let sheet = window.attachedSheet {
+                window.endSheet(sheet, returnCode: .cancel)
+                _ = wait(upTo: 10) { window.attachedSheet == nil && controller.printing == nil }
+            }
+            wait(0.5)
+            note(String(format: "print of %@ (about %.0f pages): panel %@ after %.0f ms, layout %.0f ms in the background; main thread: %.1f ms to start, %.0f ms to open the panel; live heap %.0f → %.0f MB with the panel open → %.0f MB after",
+                        name, (view?.frame.height ?? 0) / pageHeight, shown ? "open" : "NOT open", ready * 1000,
+                        PrintLayout.lastLayoutTime * 1000, returned * 1000,
+                        EntController.lastPrintPanelMain * 1000, heapBefore, heapOpen, Self.heapMB()))
+        }
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+
         // Memory over Open → Clear → Undo with a 9 MB file, each step in its own pass of the loop.
         var heap: [String] = []
         var mainThread: [String] = []
@@ -1117,6 +1151,8 @@ final class SelfTest: NSObject {
         has("File > Save…", "s", .command)
         has("File > Share…", "e", [.command, .shift])
         has("File > Close", "w", .command)
+        has("File > Page Setup…", "p", [.command, .shift])
+        has("File > Print…", "p", .command)
         check("no File > New", !items.keys.contains { $0.hasPrefix("File > New") },
               items.keys.filter { $0.hasPrefix("File >") }.sorted().joined(separator: ", "))
         has("Edit > Undo", "z", .command)
@@ -1162,10 +1198,88 @@ final class SelfTest: NSObject {
     private func checkActionMenu() {
         let menu = controller.buildActionMenu()
         let titles = menu.items.map { $0.isSeparatorItem ? "—" : $0.title }
-        check("… menu items", titles == ["Open…", "Share", "Save…", "—", "Font", "—", "Undo", "Clear"], titles.joined(separator: ","))
+        check("… menu items", titles == ["Open…", "Share", "Save…", "Print…", "—", "Font", "—", "Undo", "Clear"], titles.joined(separator: ","))
         let fonts = menu.items.first { $0.title == "Font" }?.submenu?.items.map { $0.isSeparatorItem ? "—" : $0.title } ?? []
         check("… Font submenu", fonts == ["System", "Serif", "Mono", "—", "Bigger", "Smaller", "Default Size"],
               fonts.joined(separator: ","))
+    }
+
+    /// Prints to a PDF file without panels, then opens and cancels the real print panel.
+    private func checkPrinting() {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ent-print-\(UUID().uuidString).pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let info = PrintView.printInfo(base: NSPrintInfo())
+        info.paperSize = NSSize(width: 595, height: 842)  // A4
+        info.jobDisposition = .save
+        info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = url
+        let long = String(repeating: "word ", count: 400)
+        let text = (0..<300).map { "line \($0)" }.joined(separator: "\n") + "\n" + long
+        let layout = controller.printLayout(for: text, info: info)
+        let operation = controller.printOperation(layout, info: info)
+        operation.showsPrintPanel = false
+        operation.showsProgressPanel = false
+        let start = Date()
+        let printed = operation.run()
+        defer { layout.close() }
+        note(String(format: "print of %d characters to PDF: %.0f ms", (text as NSString).length, Date().timeIntervalSince(start) * 1000))
+        let view = operation.view as? PrintView
+        let width = 595 - info.leftMargin - info.rightMargin
+        check("print view is as wide as the printable page", view.map { abs($0.frame.width - width) < 1 } ?? false,
+              "\(view?.frame.width ?? 0) vs \(width)")
+        let storage = view?.layout.storage
+        check("print text is black", storage?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == .black)
+        let printFont = storage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        check("print font is the editor font", printFont?.familyName == EntController.nsFont(for: controller.font, size: controller.fontSize).familyName
+              && printFont.map { Double($0.pointSize) } == controller.fontSize, "\(String(describing: printFont))")
+        if let view {
+            // A page break inside a line moves up to the top of that line.
+            let manager = view.layout.layoutManager
+            let line = manager.lineFragmentRect(forGlyphAt: manager.glyphIndexForCharacter(at: 300), effectiveRange: nil)
+            var bottom: CGFloat = 0
+            view.adjustPageHeightNew(&bottom, top: 0, bottom: line.midY, limit: line.minY - 100)
+            check("pages break between lines", bottom == line.minY, "\(bottom) vs line \(line)")
+            view.adjustPageHeightNew(&bottom, top: 0, bottom: line.minY, limit: 0)
+            check("a break already between lines stays", bottom == line.minY, "\(bottom)")
+        }
+        let document = CGPDFDocument(url as CFURL)
+        let pages = document?.numberOfPages ?? 0
+        check("printing writes pages", printed && pages >= 5, "printed \(printed), \(pages) pages")
+        if let page = document?.page(at: 1) {
+            let box = page.getBoxRect(.mediaBox)
+            check("pages have the chosen paper size", abs(box.width - 595) < 1 && abs(box.height - 842) < 1, "\(box)")
+        }
+
+        // Synthesised ⌘P lands on ⇧⌘P (Page Setup); the shortcuts are checked in checkMenus,
+        // the items are used here.
+        func sheet(from path: String) -> NSWindow? {
+            if let item = menuItems()[path], let menu = item.menu {
+                menu.performActionForItem(at: menu.index(of: item))
+            }
+            _ = wait(upTo: 3) { window.attachedSheet != nil }
+            return window.attachedSheet
+        }
+        func close(_ panel: NSWindow, _ name: String) {
+            window.endSheet(panel, returnCode: .cancel)
+            check("Cancel closes \(name)", wait(upTo: 3) { window.attachedSheet == nil })
+        }
+
+        // The selection is printed when there is one.
+        textView.setSelectedRange(NSRange(location: 0, length: 5))
+        let printPanel = sheet(from: "File > Print…")
+        check("File > Print… opens the system print panel", printPanel != nil)
+        if let printPanel {
+            let preview = controller.printing?.view as? PrintView
+            check("only the selection is printed", preview?.layout.storage.string == "first",
+                  preview?.layout.storage.string.debugDescription ?? "no print job")
+            close(printPanel, "the print panel")
+            check("the print job and its text are released after the panel",
+                  controller.printing == nil && preview?.layout.storage.length == 0)
+        }
+        let setup = sheet(from: "File > Page Setup…")
+        check("File > Page Setup… opens the page setup sheet", setup != nil)
+        if let setup { close(setup, "page setup") }
+        textView.setSelectedRange(NSRange(location: 5, length: 0))
+        check("focus back in text after the print panel", window.firstResponder === textView)
     }
 
     private func checkSpelling() {

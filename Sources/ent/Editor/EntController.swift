@@ -851,6 +851,75 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         picker.show(relativeTo: menuButtonRect(in: content), of: content, preferredEdge: .minY)
     }
 
+    /// Prints the selection, or the whole buffer without one, with the system print panel.
+    /// The text is laid out for the page off the main thread; the panel opens when that is done.
+    func printBuffer() {
+        guard let textView, let window = textView.window, window.attachedSheet == nil,
+              printing == nil, !printPreparing else { return }
+        let text = textToShare
+        guard !text.isEmpty else { NSSound.beep(); return }
+        let info = PrintView.printInfo()
+        let input = PrintInput(text: text, info: info, font: Self.nsFont(for: font, size: fontSize),
+                               paragraphStyle: Self.paragraphStyle, width: PrintLayout.width(for: info))
+        printPreparing = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let layout = input.makeLayout()
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { [weak self] in
+                    guard let self else { layout.close(); return }
+                    self.printPreparing = false
+                    self.showPrintPanel(layout, info: input.info)
+                }
+            }
+        }
+    }
+
+    private func showPrintPanel(_ layout: PrintLayout, info: NSPrintInfo) {
+        guard let window = textView?.window, window.attachedSheet == nil else { layout.close(); return }
+        #if SELFTEST
+        let start = Date()
+        defer { Self.lastPrintPanelMain = Date().timeIntervalSince(start) }
+        #endif
+        let operation = printOperation(layout, info: info)
+        operation.printPanel.options.formUnion([.showsPaperSize, .showsOrientation, .showsScaling, .showsPreview])
+        printing = operation
+        operation.runModal(for: window, delegate: self,
+                           didRun: #selector(printDidRun(_:success:contextInfo:)), contextInfo: nil)
+    }
+
+    #if SELFTEST
+    /// Main-thread time to put the laid-out text into the print panel.
+    static var lastPrintPanelMain: TimeInterval = 0
+    #endif
+
+    /// The print job while its panel is open.
+    private(set) var printing: NSPrintOperation?
+    private(set) var printPreparing = false
+
+    @objc private func printDidRun(_ operation: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer?) {
+        (operation.view as? PrintView)?.layout.close()
+        printing = nil
+        focus()
+    }
+
+    func printOperation(_ layout: PrintLayout, info: NSPrintInfo) -> NSPrintOperation {
+        let operation = NSPrintOperation(view: PrintView(layout: layout, title: "ent"), printInfo: info)
+        operation.jobTitle = "ent"
+        return operation
+    }
+
+    /// Lays out `text` for printing with `info` on the calling thread.
+    func printLayout(for text: String, info: NSPrintInfo) -> PrintLayout {
+        PrintLayout(text: text, font: Self.nsFont(for: font, size: fontSize),
+                    paragraphStyle: Self.paragraphStyle, width: PrintLayout.width(for: info))
+    }
+
+    /// Paper size and orientation for every later print, in the system page setup sheet.
+    func pageSetup() {
+        guard let window = textView?.window, window.attachedSheet == nil else { return }
+        NSPageLayout().beginSheet(using: .shared, on: window) { [weak self] _ in self?.focus() }
+    }
+
     /// Writes a copy of the buffer to a file the owner picks. The buffer stays as it is.
     func saveToFile() {
         guard let textView, let window = textView.window, window.attachedSheet == nil else { return }
@@ -932,6 +1001,8 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
                                     enabled: !empty) { [weak self] in self?.share() })
         menu.addItem(ActionMenuItem.make("Save…", symbol: "square.and.arrow.down", key: "s", modifiers: .command,
                                     enabled: !empty) { [weak self] in self?.saveToFile() })
+        menu.addItem(ActionMenuItem.make("Print…", symbol: "printer", key: "p", modifiers: .command,
+                                    enabled: !empty) { [weak self] in self?.printBuffer() })
         menu.addItem(.separator())
 
         let fontItem = NSMenuItem(title: "Font", action: nil, keyEquivalent: "")
@@ -997,5 +1068,18 @@ final class MenuAction: NSObject {
 
     @objc func run() {
         handler()
+    }
+}
+
+/// What the background print layout needs, handed to another thread once and not touched again.
+nonisolated private struct PrintInput: @unchecked Sendable {
+    let text: String
+    let info: NSPrintInfo
+    let font: NSFont
+    let paragraphStyle: NSParagraphStyle
+    let width: CGFloat
+
+    nonisolated func makeLayout() -> PrintLayout {
+        PrintLayout(text: text, font: font, paragraphStyle: paragraphStyle, width: width)
     }
 }

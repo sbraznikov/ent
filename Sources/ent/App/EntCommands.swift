@@ -7,7 +7,13 @@ struct EntCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {}
-        CommandGroup(replacing: .printItem) {}
+        CommandGroup(replacing: .printItem) {
+            Button("Page Setup…") { controller.pageSetup() }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+            Button("Print…") { controller.printBuffer() }
+                .keyboardShortcut("p", modifiers: .command)
+                .disabled(controller.isEmpty)
+        }
 
         // Before the system group, which holds Close (⌘W).
         CommandGroup(before: .saveItem) {
