@@ -17,6 +17,18 @@ choose Clear.
 - **One persistent buffer.** Saved 0.4 s after you stop typing, when you switch apps and when you
   quit. Writing happens off the main thread, so typing never waits for the disk. The cursor and
   scroll position come back too.
+- **vi mode (Edit → vi Mode, ⌃⌘V).** Like `set -o vi` in a shell. You type as usual until Esc;
+  then keys are vi commands and the cursor becomes a block:
+  - **Motions:** `h j k l` and the arrows, `w b e W B E`, `0 ^ $`, `f F t T` with `; ,`, `gg G`, `%`,
+    all with counts.
+  - **Edits:** `x X r s S D C J ~ p P . u ⌃R`, and the operators `d c y` with any motion or
+    doubled (`dd`, `cw`, `y2w`).
+  - **Back to typing:** `i a I A o O`.
+  - **Selection:** `v` and `V`, for characters or whole lines.
+
+  Copied and deleted text goes to the system clipboard. Each command is one Undo step. Letters
+  typed in another keyboard layout count as the US letter on the same key, so the Russian layout
+  works too; `f`, `t` and `r` still take the character actually typed.
 - **Writing stays in the middle of the window.** When typing brings the cursor into the last three
   lines of the window, the text scrolls at once so the cursor line is in the middle. Arrow keys,
   clicks and search scroll as usual. Below the last line there is half a window of empty space, so
@@ -175,6 +187,7 @@ A `buffer.md` that cannot be read is never overwritten: it is renamed to
 | `Sources/ent/Editor/PrintView.swift` | The text as it goes on paper: a separate black-on-white copy for the print panel |
 | `Sources/ent/Editor/BookTypesetter.swift` | Markdown typeset for paper like a book page, in Charter |
 | `Sources/ent/Storage/MarkdownDetector.swift` | Whether text is Markdown, from its first 32 KB; unit-tested |
+| `Sources/ent/Storage/ViEngine.swift` | vi commands on the text, without AppKit; unit-tested |
 | `Sources/ent/Editor/Highlighter.swift` | Applies the parsed styles and links to the text, in time-boxed slices |
 | `Sources/ent/App/EntApp.swift` | Window and the "…" button |
 | `Sources/ent/App/EntCommands.swift` | Menu bar |

@@ -35,6 +35,11 @@ struct EntCommands: Commands {
                 .disabled(controller.isEmpty)
             Button("Open Link") { controller.openLink() }
                 .keyboardShortcut(.return, modifiers: .command)
+            Divider()
+            Toggle("vi Mode", isOn: Binding(
+                get: { controller.viMode },
+                set: { controller.setViMode($0) }))
+                .keyboardShortcut("v", modifiers: [.command, .control])
         }
 
         // Find, Spelling and Grammar, Substitutions, Transformations, Speech.

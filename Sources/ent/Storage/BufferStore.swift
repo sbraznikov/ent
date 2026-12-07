@@ -39,6 +39,8 @@ nonisolated struct EntSettings: Codable, Equatable, Sendable {
     var scrollOffset: Double?
     /// Only the switches the owner changed. A missing one follows the system default.
     var textOptions: [TextOption: Bool] = [:]
+    /// vi editing, as `set -o vi` in a shell.
+    var viMode = false
 
     static let defaultFontSize: Double = 14
     static let fontSizes: ClosedRange<Double> = 9 ... 48
@@ -46,7 +48,7 @@ nonisolated struct EntSettings: Codable, Equatable, Sendable {
     init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case font, fontSize, syntaxColoring, cursor, scrollAnchor, scrollOffset, textOptions
+        case font, fontSize, syntaxColoring, cursor, scrollAnchor, scrollOffset, textOptions, viMode
     }
 
     /// Reads whatever is valid and falls back to the default for the rest.
@@ -59,6 +61,7 @@ nonisolated struct EntSettings: Codable, Equatable, Sendable {
         cursor = try? container.decodeIfPresent(Int.self, forKey: .cursor)
         scrollAnchor = try? container.decodeIfPresent(Int.self, forKey: .scrollAnchor)
         scrollOffset = try? container.decodeIfPresent(Double.self, forKey: .scrollOffset)
+        viMode = (try? container.decodeIfPresent(Bool.self, forKey: .viMode)) ?? false
         let raw = (try? container.decodeIfPresent([String: Bool].self, forKey: .textOptions)) ?? [:]
         for (key, value) in raw {
             if let option = TextOption(rawValue: key) { textOptions[option] = value }
@@ -75,6 +78,7 @@ nonisolated struct EntSettings: Codable, Equatable, Sendable {
         try container.encodeIfPresent(scrollOffset, forKey: .scrollOffset)
         let raw = Dictionary(uniqueKeysWithValues: textOptions.map { ($0.key.rawValue, $0.value) })
         try container.encode(raw, forKey: .textOptions)
+        try container.encode(viMode, forKey: .viMode)
     }
 }
 

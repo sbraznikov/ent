@@ -11,6 +11,10 @@ final class EntTextView: NSTextView {
     var onTab: ((_ outdent: Bool) -> Bool)?
     /// After a key or a paste that changed the text, once AppKit has scrolled to the cursor.
     var onTyped: (() -> Void)?
+    /// vi mode: gets every key first. Return true when it was a vi command.
+    var onViKey: ((NSEvent) -> Bool)?
+    /// After the text was re-wrapped to a new width.
+    var onResize: (() -> Void)?
 
     static let deleteKeyCode: UInt16 = 51
 
@@ -39,9 +43,52 @@ final class EntTextView: NSTextView {
 
     override func keyDown(with event: NSEvent) {
         let before = edits
-        super.keyDown(with: event)
+        if onViKey?(event) != true { super.keyDown(with: event) }
         if edits != before { onTyped?() }
     }
+
+    // MARK: vi block cursor
+
+    /// A block over the character under the cursor, for vi's command mode. The system insertion
+    /// point is hidden meanwhile. A plain layer: no timers, nothing drawn while idle.
+    private lazy var block: BlockCursorView = BlockCursorView()
+    private var savedInsertionColor: NSColor?
+
+    /// Puts the block over the character at `location` (a text-layout location), or removes it.
+    /// `onCharacter` is false on a line break or at the end, where the block is one space wide.
+    func showBlock(at location: NSTextLocation?, onCharacter: Bool) {
+        guard let location, let layout = textLayoutManager, let content = layout.textContentManager else {
+            if block.superview != nil { block.removeFromSuperview() }
+            if let savedInsertionColor {
+                insertionPointColor = savedInsertionColor
+                self.savedInsertionColor = nil
+            }
+            return
+        }
+        if savedInsertionColor == nil {
+            savedInsertionColor = insertionPointColor
+            insertionPointColor = .clear
+        }
+        var range = NSTextRange(location: location)
+        if onCharacter, let next = content.location(location, offsetBy: 1), let whole = NSTextRange(location: location, end: next) {
+            range = whole
+        }
+        var rect: CGRect?
+        layout.enumerateTextSegments(in: range, type: .standard, options: []) { _, segment, _, _ in
+            rect = rect.map { $0.union(segment) } ?? segment
+            return true
+        }
+        guard var rect else { return }
+        if !onCharacter || rect.width < 1 {
+            let font = self.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize)
+            rect.size.width = max((" " as NSString).size(withAttributes: [.font: font]).width.rounded(.up), 4)
+        }
+        rect.origin.x += textContainerOrigin.x
+        rect.origin.y += textContainerOrigin.y
+        block.frame = rect.integral
+        if block.superview !== self { addSubview(block) }
+    }
+
 
     override func paste(_ sender: Any?) {
         let before = edits
@@ -50,8 +97,10 @@ final class EntTextView: NSTextView {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
+        let widthChanged = newSize.width != frame.width
         super.setFrameSize(newSize)
         updateInset()
+        if widthChanged { onResize?() }
     }
 
     private func updateInset() {
@@ -173,4 +222,22 @@ final class EntTextView: NSTextView {
         super.viewDidMoveToWindow()
         if window != nil { onMoveToWindow?() }
     }
+}
+
+/// The vi block cursor: the accent colour, see-through, so the character stays readable.
+final class BlockCursorView: NSView {
+    override var wantsUpdateLayer: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func updateLayer() {
+        layer?.backgroundColor = NSColor.textInsertionPointColor.withAlphaComponent(0.4).cgColor
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

@@ -581,6 +581,77 @@ final class SelfTest: NSObject {
         textView.undoManager?.undo()
         check("Undo brings the order back", text == big)
         checkCursorCentering()
+        checkViMode()
+    }
+
+    /// vi mode with real key events: Esc, motions, operators, a Russian layout, visual mode,
+    /// the clipboard and undo.
+    private func checkViMode() {
+        textView.string = ""
+        textView.undoManager?.removeAllActions()
+        if let item = menuItems()["Edit > vi Mode"], let menu = item.menu {
+            menu.performActionForItem(at: menu.index(of: item))
+        }
+        check("Edit > vi Mode turns vi on, typing as usual", controller.viMode && controller.viState == .insert)
+        // In the app each key is one pass of the main loop, and the undo manager groups by pass.
+        // Keys sent from here share one pass, so the test makes one group per key itself.
+        let manager = textView.undoManager!
+        if manager.groupingLevel > 0 { manager.endUndoGrouping() }
+        manager.groupsByEvent = false
+        defer { manager.groupsByEvent = true }
+        func pass(_ send: () -> Void) {
+            manager.beginUndoGrouping()
+            send()
+            manager.endUndoGrouping()
+        }
+        func keys(_ string: String) {
+            for character in string { pass { type(String(character)) } }
+        }
+        func esc() { pass { press("\u{1B}", code: 53) } }
+        func blockShown() -> Bool { textView.subviews.contains { $0 is BlockCursorView } }
+        keys("one two three")
+        check("insert mode types text", text == "one two three", text.debugDescription)
+        check("no block cursor while typing", !blockShown())
+        esc()
+        check("Esc goes to command mode, one character left",
+              controller.viState == .normal && textView.selectedRange() == NSRange(location: 12, length: 0),
+              "\(controller.viState) \(textView.selectedRange())")
+        check("command mode shows a block cursor", blockShown() && textView.insertionPointColor == .clear)
+        keys("0dw")
+        check("0dw deletes the first word", text == "two three", text.debugDescription)
+        check("command keys type nothing", !text.contains("0") && !text.contains("d"))
+        pass { press("в", code: 13) }  // the W key on a Russian layout
+        check("keys on another layout act as the US letter", textView.selectedRange().location == 4, "\(textView.selectedRange())")
+        keys("x")
+        check("x deletes under the cursor", text == "two hree", text.debugDescription)
+        type("u")  // outside a group, as at the start of a pass
+        check("u undoes", text == "two three", text.debugDescription)
+        press("\u{12}", ignoring: "r", code: 15, modifiers: .control)
+        check("⌃R redoes", text == "two hree", text.debugDescription)
+        keys("yy")
+        check("yy copies the line to the clipboard", NSPasteboard.general.string(forType: .string) == "two hree\n")
+        keys("p")
+        check("p puts the line below", text == "two hree\ntwo hree" && textView.selectedRange().location == 9, text.debugDescription)
+        keys("ggveld")
+        check("visual mode deletes the selection", text == "hree\ntwo hree" && controller.viState == .normal, text.debugDescription)
+        keys("A!")
+        check("A appends in insert mode", text == "hree!\ntwo hree" && controller.viState == .insert, text.debugDescription)
+        esc()
+        keys("j.")
+        check(". repeats the change with its text", text == "hree!\ntwo hree!", text.debugDescription)
+        keys("q")
+        check("an unknown key types nothing", text == "hree!\ntwo hree!")
+        // The cursor never rests after the last character of a line in command mode.
+        textView.setSelectedRange(NSRange(location: 5, length: 0))
+        check("the cursor moves onto the last character", textView.selectedRange().location == 4, "\(textView.selectedRange())")
+
+        if let item = menuItems()["Edit > vi Mode"], let menu = item.menu {
+            menu.performActionForItem(at: menu.index(of: item))
+        }
+        check("vi off again: no block, keys type", !controller.viMode && !blockShown() && textView.insertionPointColor != .clear)
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        keys("x")
+        check("with vi off x types x", text.hasPrefix("xhree!"), text.debugDescription)
     }
 
     /// Typing near the bottom edge brings the cursor line to the middle; moving does not.
@@ -1221,6 +1292,7 @@ final class SelfTest: NSObject {
         has("Edit > Select All", "a", .command)
         has("Edit > Clear", "\u{8}", [.command, .shift])
         has("Edit > Open Link", "\r", .command)
+        has("Edit > vi Mode", "v", [.command, .control])
         has("Edit > Find > Find…", "f", .command)
         // The system remaps ⌘; to the current keyboard layout (⌘Ü on a German one).
         has("Edit > Spelling and Grammar > Check Document Now")

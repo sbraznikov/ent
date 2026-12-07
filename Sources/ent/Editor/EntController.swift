@@ -10,6 +10,14 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
     @Published private(set) var syntaxColoring: Bool
     @Published private(set) var isEmpty = true
     @Published private(set) var canUndo = false
+    @Published private(set) var viMode: Bool
+
+    /// vi state while `viMode` is on; see `ViEngine`.
+    private var vi = ViEngine()
+    /// The last text vi put on the clipboard, to know whether a paste is whole lines.
+    private var viRegister: ViEngine.Register?
+    /// Set while a vi command changes the text or the selection.
+    private var applyingVi = false
 
     private let store: BufferStore
     private var settings: EntSettings
@@ -44,6 +52,7 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         font = settings.font
         fontSize = settings.fontSize
         syntaxColoring = settings.syntaxColoring
+        viMode = settings.viMode
         highlighter = Highlighter(fonts: .init(
             regular: Self.nsFont(for: settings.font, size: settings.fontSize),
             code: Self.codeFont(for: settings.font, size: settings.fontSize),
@@ -124,6 +133,8 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         textView.onNewline = { [weak self] in self?.newline() ?? false }
         textView.onTab = { [weak self] outdent in self?.tab(outdent: outdent) ?? false }
         textView.onTyped = { [weak self] in self?.keepCursorOffBottom() }
+        textView.onViKey = { [weak self] event in self?.viKey(event) ?? false }
+        textView.onResize = { [weak self] in self?.updateViCursor() }
 
         textView.textStorage?.delegate = highlighter
         highlighter.visibleRange = { [weak self] in
@@ -181,6 +192,7 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
         if textView.maxTextWidth != nil {
             updateTextColumn()
         }
+        updateViCursor()
     }
 
     static func nsFont(for choice: EntFont, size: Double) -> NSFont {
@@ -420,6 +432,7 @@ final class EntController: NSObject, ObservableObject, NSTextViewDelegate {
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
+        if viMode { viSelectionChanged() }
         guard restored, let textView else { return }
         let cursor = textView.selectedRange().location
         guard settings.cursor != cursor else { return }
@@ -1132,4 +1145,176 @@ nonisolated private struct PrintInput: @unchecked Sendable {
     nonisolated func makeLayout() -> PrintLayout {
         PrintLayout.make(text: text, book: book, font: font, paragraphStyle: paragraphStyle, width: width)
     }
+}
+
+// MARK: - vi mode
+
+extension EntController {
+    /// vi editing on or off, like `set -o vi` and `set -o emacs`. Starts in insert mode.
+    func setViMode(_ on: Bool) {
+        defer { focus() }
+        guard on != viMode else { return }
+        viMode = on
+        settings.viMode = on
+        markSettingsDirty()
+        vi.reset()
+        updateViCursor()
+    }
+
+    /// The vi mode as the tests see it.
+    var viState: ViEngine.Mode { vi.mode }
+
+    /// Takes a key for vi: in insert mode only Esc, in the other modes every key that is not a
+    /// menu shortcut or a page key. Returns false to let the text view have the key.
+    func viKey(_ event: NSEvent) -> Bool {
+        guard viMode, let textView, !textView.hasMarkedText() else { return false }
+        guard let key = Self.viKey(for: event) else { return false }
+        if vi.mode == .insert {
+            guard key.name == "<esc>" else { return false }
+            textView.breakUndoCoalescing()
+        }
+        runVi(key)
+        return true
+    }
+
+    /// Runs one vi key: applies its change as one undo step, its selection, clipboard and undo.
+    func runVi(_ key: ViKey) {
+        guard let textView, let string = textView.textStorage?.mutableString else { return }
+        let wasApplying = applyingVi
+        applyingVi = true
+        defer { applyingVi = wasApplying }
+        let result = vi.handle(key, in: string, selection: textView.selectedRange()) { [weak self] in
+            self?.readViRegister()
+        }
+        if let change = result.change {
+            replace(change.range, with: change.text, selection: result.selection, named: result.name)
+        } else if result.selection != textView.selectedRange() {
+            textView.setSelectedRange(result.selection)
+        }
+        if let register = result.register { writeViRegister(register) }
+        if result.undo != 0, let manager = textView.undoManager {
+            for _ in 0..<abs(result.undo) {
+                let possible = result.undo < 0 ? manager.canUndo : manager.canRedo
+                guard possible else { NSSound.beep(); break }
+                if result.undo < 0 { manager.undo() } else { manager.redo() }
+            }
+            refreshState()
+            fixNormalCursor()
+        }
+        if result.beep { NSSound.beep() }
+        if let replay = result.replay {
+            for key in replay.keys { runVi(key) }
+            if vi.mode == .insert {
+                let selection = textView.selectedRange()
+                if let typed = replay.inserted, !typed.isEmpty {
+                    replace(selection, with: typed, selection: NSRange(location: selection.location + (typed as NSString).length, length: 0),
+                            named: "Typing")
+                }
+                runVi(.escape)
+            }
+        }
+        if !wasApplying {
+            let cursor = vi.isVisual ? vi.cursorInVisual : textView.selectedRange().location
+            textView.scrollRangeToVisible(NSRange(location: min(cursor, string.length), length: 0))
+            updateViCursor()
+        }
+    }
+
+    private func readViRegister() -> ViEngine.Register? {
+        guard let text = NSPasteboard.general.string(forType: .string) else { return nil }
+        return ViEngine.Register(text: text, linewise: viRegister?.text == text && viRegister?.linewise == true)
+    }
+
+    private func writeViRegister(_ register: ViEngine.Register) {
+        viRegister = register
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(register.text, forType: .string)
+    }
+
+    /// The selection moved by the mouse, the menus or the system keys.
+    private func viSelectionChanged() {
+        guard !applyingVi else { return }
+        vi.leaveVisual()
+        fixNormalCursor()
+        updateViCursor()
+    }
+
+    /// In command mode the cursor sits on a character, not after the last one of a line.
+    /// Looks at the two characters around it only.
+    private func fixNormalCursor() {
+        guard vi.mode == .normal, let textView, let string = textView.textStorage?.mutableString else { return }
+        let selection = textView.selectedRange()
+        let location = selection.location
+        guard selection.length == 0, location > 0, string.character(at: location - 1) != 0x0A,
+              location == string.length || string.character(at: location) == 0x0A else { return }
+        let wasApplying = applyingVi
+        applyingVi = true
+        textView.setSelectedRange(NSRange(location: location - 1, length: 0))
+        applyingVi = wasApplying
+    }
+
+    /// The block cursor in command and visual mode; the usual insertion point otherwise.
+    func updateViCursor() {
+        guard let textView else { return }
+        guard viMode, vi.mode != .insert, let layout = textView.textLayoutManager,
+              let content = layout.textContentManager, let range = layout.textSelections.last?.textRanges.last,
+              let string = textView.textStorage?.mutableString else {
+            textView.showBlock(at: nil, onCharacter: false)
+            return
+        }
+        let selection = textView.selectedRange()
+        var cursor = selection.location
+        var location: NSTextLocation? = range.location
+        if vi.isVisual, vi.cursorInVisual != selection.location {
+            cursor = vi.cursorInVisual
+            location = content.location(range.location, offsetBy: cursor - selection.location)
+        }
+        let onCharacter = cursor < string.length && string.character(at: cursor) != 0x0A
+        textView.showBlock(at: location, onCharacter: onCharacter)
+    }
+
+    /// The vi meaning of a key. Letters typed in another layout (Russian, say) count as the letter
+    /// on the same key of a US keyboard, as vi users expect; `f`, `t` and `r` still get the
+    /// character typed. Arrows are h j k l. Nil for menu shortcuts and page keys.
+    static func viKey(for event: NSEvent) -> ViKey? {
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if modifiers.contains(.command) { return nil }
+        switch event.keyCode {
+        case 53: return .escape
+        case 36, 76: return ViKey("<cr>", literal: "\n")
+        case 51: return ViKey("<bs>", literal: "")
+        case 123: return ViKey("h")
+        case 124: return ViKey("l")
+        case 125: return ViKey("j")
+        case 126: return ViKey("k")
+        default: break
+        }
+        if modifiers.contains(.control) {
+            return event.keyCode == 15 ? .redo : ViKey("<C-other>", literal: "")
+        }
+        // A dead key (^ on a German keyboard) types nothing until the next key.
+        var characters = event.characters ?? ""
+        if characters.isEmpty { characters = event.charactersIgnoringModifiers ?? "" }
+        guard let scalar = characters.unicodeScalars.first else { return nil }
+        if (0xF700...0xF8FF).contains(scalar.value) { return nil }  // page, home, end, function keys
+        var name = characters
+        if !characters.allSatisfy(\.isASCII), let keys = usKeys[event.keyCode] {
+            name = modifiers.contains(.shift) ? keys.shifted : keys.plain
+        }
+        return ViKey(name, literal: characters)
+    }
+
+    /// A US keyboard by key code.
+    private static let usKeys: [UInt16: (plain: String, shifted: String)] = {
+        let table: [(UInt16, String, String)] = [
+            (0, "a", "A"), (1, "s", "S"), (2, "d", "D"), (3, "f", "F"), (4, "h", "H"), (5, "g", "G"), (6, "z", "Z"),
+            (7, "x", "X"), (8, "c", "C"), (9, "v", "V"), (11, "b", "B"), (12, "q", "Q"), (13, "w", "W"), (14, "e", "E"),
+            (15, "r", "R"), (16, "y", "Y"), (17, "t", "T"), (18, "1", "!"), (19, "2", "@"), (20, "3", "#"), (21, "4", "$"),
+            (22, "6", "^"), (23, "5", "%"), (24, "=", "+"), (25, "9", "("), (26, "7", "&"), (27, "-", "_"), (28, "8", "*"),
+            (29, "0", ")"), (30, "]", "}"), (31, "o", "O"), (32, "u", "U"), (33, "[", "{"), (34, "i", "I"), (35, "p", "P"),
+            (37, "l", "L"), (38, "j", "J"), (39, "'", "\""), (40, "k", "K"), (41, ";", ":"), (42, "\\", "|"), (43, ",", "<"),
+            (44, "/", "?"), (45, "n", "N"), (46, "m", "M"), (47, ".", ">"), (50, "`", "~"),
+        ]
+        return Dictionary(uniqueKeysWithValues: table.map { ($0.0, (plain: $0.1, shifted: $0.2)) })
+    }()
 }
