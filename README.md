@@ -1,5 +1,3 @@
-<img src="docs/icon.png" width="128" alt="ent icon: a gold text cursor on British racing green">
-
 # ent
 
 A fast, native Mac text editor with a single buffer that is always there. Close the app,
