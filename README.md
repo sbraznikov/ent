@@ -6,10 +6,7 @@ A fast, native Mac text editor with a single buffer that is always there. Close 
 reopen it, and your text is where you left it, as with a buffer in Emacs. The text goes away only
 when you delete it or choose Clear.
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshot-dark.png">
-  <img src="docs/screenshot-light.png" width="672" alt="ent window with Markdown text: headings, lists, tasks, a quote, inline code, a link, a code block and a table">
-</picture>
+<img src="docs/screenshot.jpg" alt="ent window with Markdown text on a macOS desktop: headings, lists, tasks, a quote, inline code, a link, a code block and a table">
 
 ## Features
 
