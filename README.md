@@ -2,71 +2,101 @@
 
 # ent
 
-An attempt to port the iPhone app [Note – Widget](https://apps.apple.com/us/app/note-widget/id6736500150)
-by Internet Friends LLC to the Mac. The
-[original repository](https://github.com/internetfriendsllc/note) holds only an empty Xcode template,
-so there was no code to port: this is a rewrite from scratch that follows the app's look and
-behaviour. It is an unofficial personal project and is not affiliated with Internet Friends LLC.
-
-ent is one page of text that is always there. Close the app, reopen it, and your text is
-where you left it — like a buffer in Emacs. It disappears only when you delete it yourself or
-choose Clear.
+A fast, native Mac text editor with a single buffer that is always there. Close the app,
+reopen it, and your text is where you left it, as with a buffer in Emacs. The text goes away only
+when you delete it or choose Clear.
 
 ## Features
 
-- **One persistent buffer.** Saved 0.4 s after you stop typing, when you switch apps and when you
-  quit. Writing happens off the main thread, so typing never waits for the disk. The cursor and
-  scroll position come back too.
-- **vi mode (Edit → vi Mode, ⌃⌘V).** Like `set -o vi` in a shell. You type as usual until Esc;
-  then keys are vi commands and the cursor becomes a block:
-  - **Motions:** `h j k l` and the arrows, `w b e W B E`, `0 ^ $`, `f F t T` with `; ,`, `gg G`, `%`,
-    all with counts.
-  - **Edits:** `x X r s S D C J ~ p P . u ⌃R`, and the operators `d c y` with any motion or
-    doubled (`dd`, `cw`, `y2w`).
-  - **Back to typing:** `i a I A o O`.
-  - **Selection:** `v` and `V`, for characters or whole lines.
+**Writing**
+- **One persistent buffer.** It is saved 0.4 s after you stop typing, when you switch apps and when
+  you quit. The cursor and scroll position come back too.
+- **vi mode (Edit → vi Mode, ⌃⌘V).** Like `set -o vi` in a shell: you type as usual until Esc, then
+  keys are vi commands and the cursor becomes a block. Details are under [vi mode](#vi-mode).
+- **The cursor stays in the middle of the window.** When typing brings the cursor into the last
+  three lines of the window, the text scrolls so the cursor line is in the middle.
+- **System spell checking.** The language is detected automatically, so each language in a mixed
+  buffer is checked.
+- **Full keyboard control.** Every command has a menu item and a shortcut, and the standard macOS
+  Emacs-style text bindings work.
 
-  Copied and deleted text goes to the system clipboard. Each command is one Undo step. Letters
-  typed in another keyboard layout count as the US letter on the same key, so the Russian layout
-  works too; `f`, `t` and `r` still take the character actually typed.
-- **Writing stays in the middle of the window.** When typing brings the cursor into the last three
-  lines of the window, the text scrolls at once so the cursor line is in the middle. Arrow keys,
-  clicks and search scroll as usual. Below the last line there is half a window of empty space, so
-  the end of the text can come to the middle too.
-- **System spell checking.** On by default, with the language detected automatically, so
-  several languages in one buffer are each checked. Choices made in Edit → Spelling and Grammar and
-  Edit → Substitutions are remembered.
-- **Full keyboard control.** Every command is in the menu bar with a shortcut, and the standard
-  macOS Emacs-style text bindings work.
-- **⌘O opens a text file into the buffer.** The file's text replaces the buffer (⌘Z brings the old
-  text back); the buffer is not tied to the file afterwards. UTF-8 and UTF-16 text is accepted,
-  binary files are refused.
-- **⌘S saves a copy of the buffer** to a file through the system save panel, with a name
-  made of today's date and a random hash, such as `2026-12-06_3fa9c1e7.md`, already filled in.
-  The buffer stays as it is.
+**Markdown**
+- **Colouring.** Headings, bold, italics, lists, code, quotes and done tasks are coloured. The text
+  stays plain Markdown, with nothing hidden. ⇧⌘H turns colouring off.
+- **Typing help.** Return continues a list or task list. Tab and ⇧Tab change the list level.
+- **Commands.** Bold, code, link and task toggle, plus sort, remove duplicate lines and trim
+  whitespace. Each is one undo step.
+- **Book printing.** A Markdown buffer is printed as a typeset book page in Charter.
+
+**Files and printing**
+- **⌘O** puts a text file into the buffer, and ⌘Z brings the old text back. **⌘S** saves a copy to a
+  file named by today's date and a hash. The `ent` command does the same from a terminal, and also
+  reads from a pipe.
+- **Printing** uses the system panel, with a header, page numbers and black-on-white text.
+- **Share** the selection or the whole buffer.
+
+**Look**
 - **Three fonts:** System, Serif (New York) and Mono
-  ([JetBrains Mono](https://www.jetbrains.com/lp/mono/), bundled under the SIL Open Font License).
-  Mono at 14 pt is the default. Font size from 9 to 48 pt with ⌘+ / ⌘- / ⌘0.
-- **Centred column in full screen.** The text keeps to a column of 81 characters in the middle of
-  the screen; it follows the font size. In a window it uses the whole width.
-- **Opens at 90 columns × 40 lines** of the current font; Window → Default Window Size (⌥⌘0)
-  returns to that size.
-- **Basic Markdown colouring.** Headings and `**bold**` in bold, `*italic*` in italics, list markers
-  in the accent colour, `` `code` `` and fenced blocks in JetBrains Mono, quotes and done tasks
-  (`- [x]`) greyed out, Markdown marks faint. The text itself stays plain Markdown: nothing is
-  hidden or replaced. Format → Syntax Coloring (⇧⌘H) turns it off.
-- **Markdown typing.** Return continues a list or task list (next number, empty box); Return
-  in an empty item ends the list. Tab and ⇧Tab move list items one level in or out. The markup
-  always stays visible.
-- **Markdown menu.** Bold, code and link wrap the selection (and unwrap it again); ⌘K uses an
-  address on the clipboard as the target. Sort, Remove Duplicate Lines and Trim Whitespace work
-  on the selected lines, or on the whole buffer with nothing selected; each is one undo step.
+  ([JetBrains Mono](https://www.jetbrains.com/lp/mono/), bundled). Sizes run from 9 to 48 pt.
+- **Centred column in full screen** of 81 characters. New windows open at 90 × 40 characters.
+- **System colours only.** Light and dark mode, the accent colour and the contrast settings are all
+  followed.
 - **Clickable links** for web and mail addresses.
-- **System look:** light and dark mode, accent colour and contrast settings; every colour is a
-  system colour.
-- **Offline.** No network, no accounts, no dependencies.
+- **Offline.** No network, no accounts, no third-party dependencies.
 
-The iPhone app's widget and its Insert Above / Below setting are not part of the Mac version.
+## Performance
+
+Each change to ent is measured against fixed budgets on a 13 MB, 200 000-line buffer
+(`Scripts/profile.sh`, Release build):
+
+| | Budget | Measured |
+|---|---|---|
+| Typing latency, key down to drawn | p50 ≤ 3 ms, p99 ≤ 5 ms | p50 2–3 ms. p99 4–8 ms, depending on machine load |
+| Launch to first keystroke | ≤ 0.7 s | 0.40–0.45 s |
+| CPU at rest | 0 % | 0 % |
+| Autosave on the main thread | ≤ 10 ms | a UTF-16 copy only |
+
+Several design choices keep these numbers:
+- **Typing.** Nothing on the typing path is proportional to the buffer size.
+- **Colouring.** Visible lines are coloured first, then the rest in slices of about 8 ms.
+- **Background work.** Encoding, disk writes and print layout run off the main thread.
+- **Idle.** No timers or polling run while you are not typing.
+- **Memory.** Opening or clearing more than 10 MB keeps only that one step in the undo history.
+
+## Inspiration
+
+ent began as a Mac version of the iPhone app
+[Note – Widget](https://apps.apple.com/us/app/note-widget/id6736500150) by Internet Friends LLC.
+That app's idea of one note that is always there is still the core of ent. Everything else has
+been added since. ent is an independent project, not affiliated with Internet Friends LLC.
+
+## vi mode
+
+Edit → vi Mode (⌃⌘V) turns it on, and the setting is remembered.
+- **Motions:** `h j k l` and the arrows, `w b e W B E`, `0 ^ $`, `f F t T` with `; ,`, `gg G`, `%`.
+  Every motion takes a count.
+- **Edits:**
+  - `x X r s S D C J ~ p P . u ⌃R`;
+  - the operators `d c y` with any motion, or doubled: `dd`, `cw`, `y2w`.
+- **Back to typing:** `i a I A o O`.
+- **Selection:** `v` for characters and `V` for whole lines.
+
+Copied and deleted text goes to the system clipboard. Each command is one Undo step.
+
+In another keyboard layout, such as Russian, a letter acts as the US letter on the same key. `f`,
+`t` and `r` still take the character actually typed.
+
+## Markdown details
+
+- **Colouring:** headings and `**bold**` in bold, `*italic*` in italics, list markers in the accent
+  colour, `` `code` `` and fenced blocks in JetBrains Mono, quotes and done tasks (`- [x]`) greyed
+  out, Markdown marks faint.
+- **Return:** continues a list with the next number or an empty task box. Return in an empty item
+  ends the list.
+- **Bold, code and link:** wrap the selection, and unwrap it again. ⌘K uses an address on the
+  clipboard as the link target.
+- **Line commands:** sort, remove duplicate lines and trim whitespace. They work on the selected
+  lines, or on the whole buffer when nothing is selected.
 
 ## Keyboard shortcuts
 
@@ -81,6 +111,7 @@ The iPhone app's widget and its Insert Above / Below setting are not part of the
 | Font: System / Serif / Mono | ⌘1 / ⌘2 / ⌘3 |
 | Font size: bigger / smaller / default | ⌘+ / ⌘- / ⌘0 |
 | Syntax colouring on / off | ⇧⌘H |
+| vi mode on / off | ⌃⌘V |
 | Bold / inline code (a code block across lines) / link | ⌘B / ⇧⌘C / ⌘K |
 | Toggle task `- [ ]` ↔ `- [x]` on the current or selected lines | ⌘T |
 | Sort lines / remove duplicate lines / trim whitespace | ⌥⌘S / ⌥⌘U / ⌥⌘T |
@@ -219,10 +250,6 @@ never has it) and runs it on a 13 MB, 200 000-line Markdown buffer. It reports t
 (p50/p95/p99, key down to drawn) at the end, in the middle, inside a 10 000-character paragraph and
 in Markdown-heavy text; the time from launch to the first keystroke the window takes; memory over
 Open → Clear → Undo; CPU at rest and while scrolling; and what each autosave costs the main thread.
-
-Large buffers stay responsive: lines are styled visible-first in slices of about 8 ms, text is
-written to disk off the main thread, and an Open or Clear that replaces more than 10 MB keeps only
-itself in the undo history.
 
 ## License
 
